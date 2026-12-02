@@ -8,6 +8,9 @@ import '../core/store.dart';
 import 'cover_frame.dart';
 import 'tokens.dart' show Space;
 
+/// 共享封面 Hero 标签：书架 / 发现 / 搜索 ⇄ 作品详情无缝接力飞行。
+String coverHeroTag(String id) => 'cover:$id';
+
 /// 内置示例作品的封面以 `sample:` 开头，由 [SampleCover] 绘制。
 const kSampleCoverPrefix = 'sample:';
 
@@ -64,7 +67,8 @@ class CoverImage extends StatelessWidget {
     required this.width,
     required this.height,
     this.title = '',
-    this.radius = 2,
+    this.radius = 7,
+    this.spineMask = true,
   });
 
   final String url;
@@ -73,13 +77,12 @@ class CoverImage extends StatelessWidget {
   final String title;
   final double radius;
 
+  /// 平装纸书左脊装订折痕 + 极细内描边遮罩（番茄式书架质感，纯黑白灰）。
+  final bool spineMask;
+
   @override
   Widget build(BuildContext context) {
-    // 「自定义封面效果」只加一层绘制，不改布局、不改裁切；关掉时一个像素都不多画。
-    //
-    // 框是跟着**加载状态**走的，所以它挂在图片自己的三个回调里，而不是外层
-    // Stack 上：占位色块和加载失败时显示的都是 `_TitleCover` 那张平底书名卡，
-    // 这时候铺纸纹只会显脏——`plain` 必须按实际显示的东西决定，外层判断不了。
+    // 「自定义封面效果」只加一层绘制，不改布局、不改裁切；关掉时保留轻柔的纸书装订遮罩。
     Widget framed(BuildContext context, Widget base, {required bool plain}) => ListenableBuilder(
           listenable: ReaderPrefs.instance,
           builder: (context, _) => ClipRRect(
@@ -89,6 +92,7 @@ class CoverImage extends StatelessWidget {
               height: height,
               child: Stack(fit: StackFit.expand, children: [
                 base,
+                if (spineMask && width >= 48) _BookSpineOverlay(radius: radius),
                 if (ReaderPrefs.instance.coverFrame) CoverFrame(small: width < 64, plain: plain, radius: radius),
               ]),
             ),
@@ -113,24 +117,128 @@ class CoverImage extends StatelessWidget {
   }
 }
 
+/// 平装书左缘装订折痕 + 顶部/底部微渐变 + 极细内描边，让纯黑白灰书架里的封面更有实体书刊层次。
+class _BookSpineOverlay extends StatelessWidget {
+  const _BookSpineOverlay({required this.radius});
+
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = _darkTheme(context);
+    return IgnorePointer(
+      child: Stack(fit: StackFit.expand, children: [
+        const Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 11,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                stops: [0, .24, .44, 1],
+                colors: [Color(0x24000000), Color(0x3DFFFFFF), Color(0x1A000000), Color(0x00000000)],
+              ),
+            ),
+          ),
+        ),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              stops: [0, .22, .76, 1],
+              colors: [Color(0x0F000000), Color(0x00000000), Color(0x00000000), Color(0x38000000)],
+            ),
+            border: Border.all(
+              color: dark ? const Color(0x1FFFFFFF) : const Color(0x1A141518),
+              width: .5,
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// 统一纯黑白灰纸质书衣占位：无封面或加载失败时漫画与轻小说共用竖排宋体排印。
 class _TitleCover extends StatelessWidget {
   const _TitleCover({required this.title});
 
   final String title;
 
   @override
-  Widget build(BuildContext context) => Container(
-        color: _coverTonal(context),
-        padding: const EdgeInsets.all(8),
-        alignment: Alignment.center,
-        child: Text(
-          title,
-          textAlign: TextAlign.center,
-          maxLines: 4,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontFamily: 'serif', fontSize: 12, color: _coverInk(context)),
+  Widget build(BuildContext context) {
+    final dark = _darkTheme(context);
+    final chars = title.trim();
+    final compact = chars.length > 9 ? '${chars.substring(0, 8)}…' : chars;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark ? const [Color(0xFF28292E), Color(0xFF1D1E22)] : const [Color(0xFFEAEAE8), Color(0xFFDCDCD9)],
         ),
-      );
+      ),
+      child: LayoutBuilder(
+        builder: (context, c) {
+          if (c.maxWidth < 52) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Text(
+                  compact.length > 2 ? compact.substring(0, 2) : compact,
+                  maxLines: 2,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontFamily: 'serif', fontSize: 10, fontWeight: FontWeight.w600, color: _coverInk(context)),
+                ),
+              ),
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(14, 24, 10, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.topRight,
+                    child: Text(
+                      compact.split('').join('\n'),
+                      maxLines: 7,
+                      overflow: TextOverflow.fade,
+                      style: TextStyle(
+                        fontFamily: 'serif',
+                        fontSize: (c.maxWidth * .125).clamp(11.0, 15.0),
+                        height: 1.18,
+                        fontWeight: FontWeight.w600,
+                        color: dark ? const Color(0xFFE8E9EC) : const Color(0xFF1C1D20),
+                      ),
+                    ),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.only(top: 5),
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: dark ? const Color(0x24FFFFFF) : const Color(0x24141518), width: .5)),
+                  ),
+                  child: Text(
+                    chars,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 9.5, color: _coverInk(context)),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
 
 /// 示例轻小说的排印封面：雨后天色 + 竖排书名。

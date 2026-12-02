@@ -40,6 +40,9 @@ class _IosReaderPageState extends State<IosReaderPage> {
   final _prefs = ReaderPrefs.instance;
   bool _chrome = true;
 
+  /// 打开设置 / 目录底部面板时，让阅读画布轻微退缩并收起底部悬浮条，形成因果景深。
+  bool _sheetOpen = false;
+
   /// 页面亮度单独走通知器。
   ///
   /// 亮度是拖动中每帧都在变的值，如果它和别的设置一样走 `setState`，
@@ -242,7 +245,12 @@ class _IosReaderPageState extends State<IosReaderPage> {
       body: Stack(
         children: [
           Positioned.fill(
-            child: AnimatedSwitcher(
+            // 打开设置/目录面板时画布轻缩建立景深，关闭时克制弹簧回位。
+            child: AnimatedScale(
+              scale: _sheetOpen && !Motion.reduced(context) ? .965 : 1.0,
+              duration: Motion.of(context, 320),
+              curve: Motion.spring,
+              child: AnimatedSwitcher(
               duration: Motion.of(context, 200),
               switchInCurve: Motion.ease,
               switchOutCurve: Motion.ease,
@@ -274,6 +282,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
               ),
               child: KeyedSubtree(key: ValueKey(_mode), child: _readerBody()),
             ),
+            ),
           ),
           Positioned.fill(
             child: IgnorePointer(
@@ -283,30 +292,31 @@ class _IosReaderPageState extends State<IosReaderPage> {
               ),
             ),
           ),
-          // 顶部栏：整条栏 + 大标题（拷贝漫画式布局）
+          // 顶部悬浮玻璃三件套（返回圆钮 + 居中标题/页码胶囊）
           Positioned(
             top: 0,
             left: 0,
             right: 0,
             child: ChromeReveal(
               visible: _chrome,
-              dy: -8,
+              dy: -12,
               child: ReaderTopBar(
                 mangaTitle: widget.comic.name,
                 chapterTitle: c?.name ?? '',
+                pageLabel: n > 0 ? '${_page + 1} / $n' : '',
                 onBack: () => Navigator.pop(context),
                 topInset: top,
               ),
             ),
           ),
-          // 底部控制栏：上一话 · 页码滑块 · 下一话 + 设置 / 目录
+          // 底部悬浮玻璃控制台：面板展开时主动退场，与面板形成因果衔接
           Positioned(
             left: 0,
             right: 0,
             bottom: 0,
             child: ChromeReveal(
-              visible: _chrome,
-              dy: 8,
+              visible: _chrome && !_sheetOpen,
+              dy: 14,
               child: ReaderControlBar(
                 onSettings: _showSettings,
                 onCatalog: c == null ? () {} : () => _showCatalog(c),
@@ -535,14 +545,15 @@ class _IosReaderPageState extends State<IosReaderPage> {
     _prefs.mangaMode = m.preference;
   }
 
-  void _showSettings() => showAppSheet<void>(
+  Future<void> _showSettings() async {
+    setState(() => _sheetOpen = true);
+    try {
+      await showAppSheet<void>(
         context,
-        // onClose 要收 sheet 自己的 context——外层 context 弹不掉这个路由。
         (sheet) => ReaderSettingsSheet(
           mode: _mode,
           onMode: _setMode,
           prefetch: _prefs.mangaPrefetch,
-          // 预加载页数不影响任何可见结构，直接存。
           onPrefetch: (v) => _prefs.mangaPrefetch = v,
           area: _prefs.mangaArea,
           onArea: (v) => _prefs.mangaArea = v,
@@ -550,27 +561,37 @@ class _IosReaderPageState extends State<IosReaderPage> {
           saver: _prefs.mangaSaver,
           onSaver: (v) => _prefs.mangaSaver = v,
           brightness: _prefs.mangaBrightness,
-          // 亮度走通知器，不触发整页重建。
           onBrightness: (v) => _prefs.mangaBrightness = v,
         ),
         scrim: kSheetScrimReader,
       );
+    } finally {
+      if (mounted) setState(() => _sheetOpen = false);
+    }
+  }
 
-  void _showCatalog(ReaderChapter c) => showAppSheet<void>(
-    context,
-    scrim: kSheetScrimReader,
-    (sheet) => _CatalogSheet(
-      comic: widget.comic,
-      group: c.chapter.groupPathWord.isEmpty ? widget.group : c.chapter.groupPathWord,
-      current: c.chapter,
-      page: _page,
-      pageCount: _images.length,
-      onPick: (uuid) {
-        Navigator.pop(sheet);
-        _ctl.open(uuid);
-      },
-    ),
-  );
+  Future<void> _showCatalog(ReaderChapter c) async {
+    setState(() => _sheetOpen = true);
+    try {
+      await showAppSheet<void>(
+        context,
+        scrim: kSheetScrimReader,
+        (sheet) => _CatalogSheet(
+          comic: widget.comic,
+          group: c.chapter.groupPathWord.isEmpty ? widget.group : c.chapter.groupPathWord,
+          current: c.chapter,
+          page: _page,
+          pageCount: _images.length,
+          onPick: (uuid) {
+            Navigator.pop(sheet);
+            _ctl.open(uuid);
+          },
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _sheetOpen = false);
+    }
+  }
 }
 
 /// 首次进入阅读器时的分区提示：用半透明色块画出「哪里翻页、哪里切控件」，

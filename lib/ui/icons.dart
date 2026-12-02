@@ -31,6 +31,7 @@ const _paths = <String, String>{
   'chevronLeft': '<path d="m15 4.5-7.5 7.5 7.5 7.5" stroke-width="2.1"/>',
   'chevronRight': '<path d="m9 5 7 7-7 7" stroke-width="2"/>',
   'ellipsis': '<circle cx="5.5" cy="12" r="1.6" fill="#000" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="#000" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="#000" stroke="none"/>',
+  'ellipsisVertical': '<circle cx="12" cy="5.5" r="1.6" fill="#000" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="#000" stroke="none"/><circle cx="12" cy="18.5" r="1.6" fill="#000" stroke="none"/>',
   'xmark': '<path d="m7 7 10 10M17 7 7 17" stroke-width="2"/>',
   'settings': '<path d="M4 6h4m5 0h7M4 12h10m5 0h1M4 18h2m5 0h9"/><circle cx="10.5" cy="6" r="2.5"/><circle cx="16.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/>',
   'bookFill': '<path fill="#000" stroke="none" d="M3 4.5c3.5-.8 6.5.2 8.3 1.5v15.4C8.8 19.8 6 19.3 3 20zM12.7 6c2.3-1.3 5.3-2.3 8.3-1.5V20c-3-.7-5.8-.2-8.3 1.4z"/>',

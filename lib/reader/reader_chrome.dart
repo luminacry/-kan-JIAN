@@ -9,73 +9,79 @@ import 'page_fit.dart';
 import 'reader_theme.dart';
 import 'reading_mode.dart';
 
-/// 阅读页顶部栏：整条横贯屏幕的底色栏，左起返回箭头 + 书名 + 章节名。
-///
-/// 高度 93（不含状态栏），内边距 18 / 22 / 17。返回键与两行文字垂直居中成一组，
-/// 文字左对齐、长了省略。底色跟着阅读页背板走，不再用纯黑。
+/// 阅读页顶部悬浮玻璃栏：左圆形玻璃返回钮 + 中居中双行标题/页码胶囊（参考 Nemu）。
 class ReaderTopBar extends StatelessWidget {
   const ReaderTopBar({
     super.key,
     required this.mangaTitle,
     required this.chapterTitle,
     required this.onBack,
+    this.pageLabel = '',
     this.topInset = 0,
   });
 
   final String mangaTitle;
   final String chapterTitle;
   final VoidCallback onBack;
+  final String pageLabel;
 
   /// 状态栏高度，由调用方传 `MediaQuery.paddingOf(context).top`。
   final double topInset;
 
   @override
-  Widget build(BuildContext context) => ColoredBox(
-        color: ReaderPalette.reader,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(22, topInset + 18, 22, 17),
-          child: SizedBox(
-            height: 58,
-            child: Row(
-              children: [
-                Pressable(
-                  onTap: onBack,
-                  semanticLabel: '返回',
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: SizedBox(
-                      width: 27,
-                      child: AppIcon('back', size: 23, color: ReaderPalette.text, stroke: 1.9),
+  Widget build(BuildContext context) {
+    final sub = [
+      if (chapterTitle.isNotEmpty) chapterTitle,
+      if (pageLabel.isNotEmpty) pageLabel,
+    ].join(' · ');
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, topInset + 6, 16, 6),
+      child: Row(
+        children: [
+          GlassButton(icon: 'chevronLeft', label: '返回', onTap: onBack),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Glass(
+              radius: 22,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+              child: SizedBox(
+                height: 34,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      mangaTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13.5, height: 1.2, fontWeight: FontWeight.w600, color: IosColors.ink),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 13),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+                    if (sub.isNotEmpty) ...[
+                      const SizedBox(height: 1),
                       Text(
-                        mangaTitle,
+                        sub,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 20, height: 1.35, fontWeight: FontWeight.w600, letterSpacing: .015, color: ReaderPalette.text),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        chapterTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 14, height: 1.25, color: ReaderPalette.muted),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.15,
+                          color: IosColors.muted,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ],
-                  ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-        ),
-      );
+          // 保持视觉居中对称的占位宽度
+          const SizedBox(width: 54),
+        ],
+      ),
+    );
+  }
 }
 
 /// 阅读设置面板（从底部弹出）。
@@ -665,10 +671,8 @@ class _StepSlider extends StatelessWidget {
   }
 }
 
-/// 阅读页底部主栏：上一话 · 页码滑块 · 下一话，下面一排小图标（设置 / 目录）。
-///
-/// 用实底 [ReaderPalette.sheet] 而不是毛玻璃：深浅两套主题下玻璃都会把浅色
-/// 主题的底弄脏，实底 + 顶部一条发丝边 + 上方投影已经够分层。
+/// 阅读页底部悬浮玻璃控制台：上排「页码胶囊 + 滑块」专管本话翻页，
+/// 下排「上一话 / 目录 / 设置 / 下一话」四格分离，消除旧版 < > 语义混淆。
 class ReaderControlBar extends StatelessWidget {
   const ReaderControlBar({
     super.key,
@@ -699,56 +703,49 @@ class ReaderControlBar extends StatelessWidget {
   static const _tabular = [FontFeature.tabularFigures()];
 
   @override
-  Widget build(BuildContext context) => Container(
-        decoration: BoxDecoration(
-          color: ReaderPalette.sheet,
-          border: Border(top: BorderSide(color: ReaderPalette.border)),
-          boxShadow: const [BoxShadow(color: Color(0x1A000000), blurRadius: 20, offset: Offset(0, -5))],
-        ),
-        padding: EdgeInsets.only(bottom: bottomInset + 8),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset + 10),
+        child: Glass(
+          radius: 26,
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               SizedBox(
-                height: 46,
+                height: 36,
                 child: Row(
                   children: [
-                    _arrow('chevronLeft', '上一话', onPrevChapter),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Text('$currentPage', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: ReaderPalette.text, fontFeatures: _tabular)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: CupertinoSlider(
-                              value: totalPages <= 0 ? 1 : currentPage.toDouble().clamp(1.0, totalPages.toDouble()),
-                              min: 1,
-                              max: totalPages <= 1 ? 2 : totalPages.toDouble(),
-                              divisions: totalPages > 1 ? totalPages - 1 : null,
-                              activeColor: ReaderPalette.accent,
-                              onChanged: totalPages > 1 ? (v) => onPageChange(v.round() - 1) : null,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text('$totalPages', style: TextStyle(fontSize: 14, color: ReaderPalette.muted, fontFeatures: _tabular)),
-                        ],
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(color: IosColors.faint, borderRadius: BorderRadius.circular(10)),
+                      child: Text(
+                        totalPages > 0 ? '$currentPage / $totalPages' : '—',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: IosColors.ink, fontFeatures: _tabular),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    _arrow('chevronRight', '下一话', onNextChapter),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: CupertinoSlider(
+                        value: totalPages <= 0 ? 1 : currentPage.toDouble().clamp(1.0, totalPages.toDouble()),
+                        min: 1,
+                        max: totalPages <= 1 ? 2 : totalPages.toDouble(),
+                        divisions: totalPages > 1 ? totalPages - 1 : null,
+                        activeColor: IosColors.accent,
+                        onChanged: totalPages > 1 ? (v) => onPageChange(v.round() - 1) : null,
+                      ),
+                    ),
                   ],
                 ),
               ),
-              Container(height: .5, color: ReaderPalette.border),
+              Container(height: .6, margin: const EdgeInsets.only(top: 4, bottom: 6), color: IosColors.line),
               SizedBox(
                 height: 40,
                 child: Row(
                   children: [
-                    _mini('settings', '设置', onSettings),
-                    _mini('list', '目录', onCatalog),
+                    _action('chevronLeft', '上一话', onPrevChapter),
+                    _action('list', '目录', onCatalog),
+                    _action('settings', '设置', onSettings),
+                    _action('chevronRight', '下一话', onNextChapter),
                   ],
                 ),
               ),
@@ -757,33 +754,24 @@ class ReaderControlBar extends StatelessWidget {
         ),
       );
 
-  Widget _arrow(String icon, String label, VoidCallback? onTap) {
+  Widget _action(String icon, String label, VoidCallback? onTap) {
     final disabled = onTap == null;
-    return Pressable(
-      onTap: onTap,
-      semanticLabel: label,
-      child: Opacity(
-        opacity: disabled ? .4 : 1,
-        child: SizedBox.square(
-          dimension: 40,
-          child: Center(child: AppIcon(icon, size: 20, color: disabled ? ReaderPalette.muted : ReaderPalette.text, stroke: 2)),
+    return Expanded(
+      child: Pressable(
+        onTap: onTap,
+        semanticLabel: label,
+        child: Opacity(
+          opacity: disabled ? .36 : 1,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AppIcon(icon, size: 17, color: disabled ? IosColors.muted : IosColors.ink, stroke: 1.8),
+              const SizedBox(height: 2),
+              Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: disabled ? IosColors.muted : IosColors.ink)),
+            ],
+          ),
         ),
       ),
     );
   }
-
-  Widget _mini(String icon, String label, VoidCallback onTap) => Expanded(
-        child: Pressable(
-          onTap: onTap,
-          semanticLabel: label,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              AppIcon(icon, size: 17, color: ReaderPalette.text, stroke: 1.7),
-              const SizedBox(width: 6),
-              Text(label, style: TextStyle(fontSize: 12, color: ReaderPalette.text)),
-            ],
-          ),
-        ),
-      );
 }
