@@ -14,7 +14,7 @@ import '../core/models.dart';
 import '../core/store.dart';
 import '../core/update_service.dart';
 import '../ui/format.dart' show formatBytes;
-import '../ui/icons.dart';
+import '../ui/tab_dock.dart';
 import '../ui/tokens.dart' show Dock, ScrollEdge;
 import 'ios_detail.dart';
 import 'ios_discover.dart';
@@ -125,6 +125,8 @@ class IosShell extends StatefulWidget {
   /// 当前页的连续位置（0.0 ~ 2.0），拖拽过程中随手指变化，标签栏选中框据此跟手移动。
   static final pagePos = ValueNotifier<double>(0);
 
+  static final pageDragging = ValueNotifier<bool>(false);
+
   /// 搜索球的 key。搜索页从它所在的位置「长出来」，所以要拿到它的屏幕矩形。
   static final searchBallKey = GlobalKey();
 
@@ -157,7 +159,7 @@ class _IosShellState extends State<IosShell> {
     builder: (context, index, _) => PopScope(
       canPop: index == 0,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) IosShell.tab.value = 0;
+        if (!didPop) _TabStackState.select(0);
       },
       child: Scaffold(
         body: Stack(
@@ -234,9 +236,6 @@ class _TabStackState extends State<_TabStack> {
   /// 程序自己 animateToPage 时不能写回，否则会盖掉外部刚写入的值
   /// （例如返回键把标签设为 0、但上一段动画还没结束）。
   bool _dragging = false;
-
-  /// 当前活着的分页器。安卓的胶囊标签栏要能直接左右拖，而它和这里没有
-  /// 父子关系（都在同一个 Stack 里），所以用静态引用把拖动传进来。
   static _TabStackState? _active;
 
   @override
@@ -245,49 +244,36 @@ class _TabStackState extends State<_TabStack> {
     _active = this;
     // 重建（热重启、测试里换树）时把选中框位置对齐到起始页，不受上次遗留的值影响。
     IosShell.pagePos.value = widget.index.toDouble();
+    IosShell.pageDragging.value = false;
   }
 
-  /// 标签栏横向拖动：直接推分页器的像素位置，松手再吸附。
-  ///
-  /// 走 `jumpTo` 而不是 `animateToPage`：拖拽期间位置必须跟手，
-  /// 动画式的滚动会让手指和页面对不上。
-  static void dragBy(double dx) {
-    final s = _active;
-    if (s == null || !s._pages.hasClients) return;
-    final pos = s._pages.position;
-    final target = (pos.pixels - dx).clamp(pos.minScrollExtent, pos.maxScrollExtent);
-    pos.jumpTo(target);
-    final p = target / pos.viewportDimension;
-    IosShell.pagePos.value = p.clamp(0.0, 2.0);
-  }
-
-  /// 标签栏松手：吸附到最近的一页，并把选中标签写回去。
-  static void dragEnd() {
-    final s = _active;
-    if (s == null || !s._pages.hasClients) return;
-    final pos = s._pages.position;
-    final target = (pos.pixels / pos.viewportDimension).round().clamp(0, 2);
-    final d = Motion.ms(300);
-    if (d == Duration.zero) {
-      pos.jumpTo(target * pos.viewportDimension);
+  static void select(int index) {
+    final active = _active;
+    if (active != null) active._dragging = false;
+    IosShell.pageDragging.value = false;
+    if (IosShell.tab.value == index) {
+      active?._showPage(index);
     } else {
-      s._pages.animateToPage(target, duration: d, curve: Motion.ease);
+      IosShell.tab.value = index;
     }
-    if (IosShell.tab.value != target) IosShell.tab.value = target;
+  }
+
+  void _showPage(int index) {
+    if (!_pages.hasClients) return;
+    if ((_pages.page! - index).abs() < .001 && !_pages.position.isScrollingNotifier.value) return;
+    final duration = Motion.of(context, 320);
+    if (duration == Duration.zero) {
+      _pages.jumpToPage(index);
+    } else {
+      _pages.animateToPage(index, duration: duration, curve: Motion.ease);
+    }
   }
 
   @override
   void didUpdateWidget(_TabStack old) {
     super.didUpdateWidget(old);
-    if (!_pages.hasClients) return;
-    // 已经停在这一页（例如拖拽结束刚写回的同一个值），不用再动。
-    if ((_pages.page ?? widget.index.toDouble()).round() == widget.index) return;
-    final d = Motion.of(context, 320);
-    if (d == Duration.zero) {
-      _pages.jumpToPage(widget.index);
-    } else {
-      _pages.animateToPage(widget.index, duration: d, curve: Motion.ease);
-    }
+    if (!_pages.hasClients || _dragging || old.index == widget.index) return;
+    _showPage(widget.index);
   }
 
   @override
@@ -300,10 +286,13 @@ class _TabStackState extends State<_TabStack> {
   @override
   Widget build(BuildContext context) => NotificationListener<ScrollNotification>(
     onNotification: (n) {
+      if (n.depth != 0 || n.metrics.axis != Axis.horizontal) return false;
       if (n is ScrollStartNotification) {
         _dragging = n.dragDetails != null;
+        IosShell.pageDragging.value = _dragging;
       } else if (n is ScrollEndNotification) {
         _dragging = false;
+        IosShell.pageDragging.value = false;
       }
       // 标签栏的选中框跟着页面连续移动（原生就是这样，不是翻完才跳一格）。
       final p = _pages.hasClients ? _pages.page : null;
@@ -368,8 +357,6 @@ class _TabDock extends StatelessWidget {
 
   final int index;
 
-  static const _items = [('book', 'bookFill', '书架'), ('compass', 'compassFill', '发现'), ('person', 'personFill', '我的')];
-
   @override
   Widget build(BuildContext context) {
     return Positioned(
@@ -385,172 +372,16 @@ class _TabDock extends StatelessWidget {
         listenable: LibraryStore.instance,
         builder: (context, _) {
           final hasUpdate = LibraryStore.instance.entries.any((e) => e.hasUpdate);
-          // iOS 用库的 GlassTabBar（水母胶囊形变 + 栏上直接拖动）。
-          // 安卓用它只会画出 2D 轻量着色器，观感不如原来的毛玻璃，所以走 _frostedDock。
-          if (!Platform.isIOS) {
-            return ValueListenableBuilder<double>(
-              valueListenable: IosShell.pagePos,
-              builder: (context, pos, _) => _frostedDock(context, pos.clamp(0, (_items.length - 1).toDouble()), hasUpdate),
-            );
-          }
-          return GlassTabBar.bottom(
-            tabs: [
-              for (var i = 0; i < _items.length; i++)
-                GlassTab(
-                  // 图标和文字的颜色由库里按选中状态套 IconTheme / 文字样式，
-                  // 所以 AppIcon 不传颜色（它默认取 IconTheme）。
-                  icon: AppIcon(_items[i].$1, size: 23, stroke: 1.7),
-                  activeIcon: AppIcon(_items[i].$2, size: 23, stroke: 1.7),
-                  label: _items[i].$3,
-                  semanticLabel: i == 0 && hasUpdate && index != 0 ? '${_items[i].$3}，有更新' : _items[i].$3,
-                ),
-            ],
+          return ReaderTabDock(
             selectedIndex: index,
-            onTabSelected: (i) {
-              if (IosShell.tab.value != i) IosShell.tab.value = i;
-            },
-            extraButton: GlassTabBarExtraButton(
-              icon: KeyedSubtree(
-                key: IosShell.searchBallKey,
-                child: AppIcon('search', size: 25, stroke: 1.8),
-              ),
-              label: '搜索',
-              onTap: () => openSearch(context, origin: rectOf(IosShell.searchBallKey.currentContext ?? context)),
-            ),
-            // 与我们原来的尺寸对齐：左右各 18，高度 64，标签栏和搜索按钮同一条玻璃。
-            horizontalPadding: 18,
-            verticalPadding: 0,
-            spacing: 12,
-            barHeight: 64,
-            barBorderRadius: 32,
-            iconSize: 23,
-            labelFontSize: 11,
-            selectedIconColor: IosColors.accent,
-            unselectedIconColor: IosColors.tab,
-            selectedLabelColor: IosColors.accent,
-            unselectedLabelColor: IosColors.tab,
-            indicatorColor: const Color(0x1A747070),
-            indicatorPinchStrength: .4,
-            quality: GlassQuality.premium,
+            pagePosition: IosShell.pagePos,
+            pageDragging: IosShell.pageDragging,
+            hasUpdate: hasUpdate,
+            searchKey: IosShell.searchBallKey,
+            onSelected: _TabStackState.select,
+            onSearch: () => openSearch(context, origin: rectOf(IosShell.searchBallKey.currentContext ?? context)),
           );
         },
-      ),
-    );
-  }
-
-  /// 安卓的标签栏：毛玻璃胶囊 + 自己算的选中块。
-  ///
-  /// 和 iOS 一样可以直接在栏上左右拖：拖动交给分页器，松手吸附到最近一页。
-  /// 选中块按 `active`（连续位置取整）移动，和 iOS 的跟手机制对齐。
-  Widget _frostedDock(BuildContext context, double pos, bool hasUpdate) {
-    final active = pos.round().clamp(0, _items.length - 1);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onHorizontalDragUpdate: (d) => _TabStackState.dragBy(d.delta.dx),
-      onHorizontalDragEnd: (_) => _TabStackState.dragEnd(),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18),
-        child: Row(
-          // 撑满 64 高，和右边固定 64 的搜索球一致。
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: Glass(
-                radius: 32,
-                padding: const EdgeInsets.all(5),
-                child: LayoutBuilder(
-                  builder: (context, c) {
-                    final w = c.maxWidth / 3;
-                    return Stack(
-                      children: [
-                        // 选中块跟着连续位置走（拖动时也跟手），不是翻完才跳一格。
-                        // 只做位移：宽度固定一格，AnimatedSlide 走 transform，
-                        // 不像 AnimatedPositioned 那样每帧重排。
-                        AnimatedSlide(
-                          duration: Motion.of(context, 240),
-                          curve: Motion.ease,
-                          offset: Offset(pos, 0),
-                          child: SizedBox(
-                            width: w,
-                            height: double.infinity,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(color: const Color(0x1A747070), borderRadius: BorderRadius.circular(27)),
-                            ),
-                          ),
-                        ),
-                        Row(
-                          children: [
-                            for (var i = 0; i < _items.length; i++)
-                              Expanded(
-                                child: Pressable(
-                                  haptic: true,
-                                  pressedScale: .96,
-                                  semanticLabel: i == 0 && hasUpdate && active != 0 ? '${_items[i].$3}，有更新' : _items[i].$3,
-                                  onTap: () => IosShell.tab.value = i,
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Stack(
-                                        clipBehavior: Clip.none,
-                                        children: [
-                                          AppIcon(i == active ? _items[i].$2 : _items[i].$1, size: 23, color: i == active ? IosColors.accent : IosColors.tab, stroke: 1.7),
-                                          if (i == 0 && hasUpdate && active != 0)
-                                            Positioned(
-                                              top: -1,
-                                              right: -3,
-                                              child: Container(
-                                                width: 8,
-                                                height: 8,
-                                                decoration: BoxDecoration(
-                                                  color: IosColors.ink,
-                                                  shape: BoxShape.circle,
-                                                  border: Border.all(color: IosColors.surface, width: 1.5),
-                                                ),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        _items[i].$3,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          height: 14 / 11,
-                                          color: i == active ? IosColors.accent : IosColors.tab,
-                                          fontWeight: i == active ? FontWeight.w600 : FontWeight.w500,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Pressable(
-              semanticLabel: '搜索',
-              onTap: () => openSearch(context, origin: rectOf(IosShell.searchBallKey.currentContext ?? context)),
-              child: Glass(
-                radius: 32,
-                child: SizedBox.square(
-                  dimension: 64,
-                  child: Center(
-                    child: KeyedSubtree(
-                      key: IosShell.searchBallKey,
-                      child: AppIcon('search', size: 25, color: IosColors.ink, stroke: 1.8),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -561,7 +392,8 @@ class _TabDock extends StatelessWidget {
 
 ComicBrief briefOfEntry(ShelfEntry e) => ComicBrief(name: e.name, pathWord: e.id, cover: e.cover, authors: [e.author]);
 
-Future<void> iosOpenDetail(BuildContext context, ComicBrief comic) => Navigator.of(context).push(appRoute((_) => IosDetailPage(comic: comic)));
+Future<void> iosOpenDetail(BuildContext context, ComicBrief comic, {String? heroTag}) =>
+    Navigator.of(context).push(detailRoute((_) => IosDetailPage(comic: comic, heroTag: heroTag)));
 
 /// 打开搜索页。[origin] 是触发它的控件的屏幕矩形——搜索页从那个点缩放展开，
 /// 而不是整页侧滑进来。拿不到就传 null，按屏幕中心缩放。

@@ -78,22 +78,27 @@ void main() {
     expect(IosShell.tab.value, 1);
   });
 
-  uiTest('书架：最近在读、有更新、筛选', (tester) async {
+  uiTest('书架：番茄式页头、方案 A 续读胶囊、磨砂角标与筛选菜单', (tester) async {
     final store = LibraryStore.instance;
     store.put(manga('a', started: true));
     store.put(manga('b', latest: 12, seen: 10));
     store.put(manga('c', status: '已完結'));
     await pump(tester, const IosShelfPage());
 
-    expect(find.text('最近在读'), findsOneWidget);
-    expect(find.text('第245话 · 3 / 16 页'), findsOneWidget);
-    expect(find.text('新 2 话'), findsOneWidget);
-    expect(find.text('我的藏书'), findsOneWidget);
+    // 方案 A：顶部不再堆叠大卡片，改为第二行单行极轻续读胶囊 + 右侧「筛选 ⌄」
+    expect(find.text('继续读 · 作品a'), findsOneWidget);
+    expect(find.text('第245话'), findsOneWidget);
+    expect(find.text('更新'), findsOneWidget);
+    expect(find.text('完结'), findsOneWidget);
+    expect(find.text('筛选'), findsOneWidget);
 
+    await tester.tap(find.text('筛选'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('已完结'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('作品c'), findsWidgets);
     expect(find.text('作品b'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   uiTest('标签栏：三个标签 + 搜索', (tester) async {
@@ -122,6 +127,60 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pump(const Duration(milliseconds: 400));
     expect(IosShell.tab.value, 0);
+  });
+
+  uiTest('标签栏：未到半页时反向改选，页面和镜片都回书架', (tester) async {
+    tester.view.physicalSize = const Size(1179, 2556);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const IosApp());
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('我的').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(IosShell.pagePos.value, lessThan(.5));
+    await tester.tap(find.text('书架').last);
+    for (var frame = 0; frame < 60; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(IosShell.tab.value, 0);
+    expect(IosShell.pagePos.value, closeTo(0, .001));
+    expect(tester.getCenter(find.byKey(const ValueKey('tab-dock-lens'))).dx, closeTo(tester.getCenter(find.text('书架').last).dx, .01));
+    expect(tester.takeException(), isNull);
+  });
+
+  uiTest('内容横滑与底栏拖动共用选中状态，取消底栏拖动不翻页', (tester) async {
+    tester.view.physicalSize = const Size(1179, 2556);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const IosApp());
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.dragFrom(const Offset(320, 470), const Offset(-300, 0));
+    for (var frame = 0; frame < 50; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(IosShell.tab.value, 1);
+    expect(IosShell.pagePos.value, closeTo(1, .001));
+    expect(IosShell.pageDragging.value, isFalse);
+    final gesture = await tester.startGesture(tester.getCenter(find.text('发现').last));
+    await gesture.moveTo(tester.getCenter(find.text('我的').last));
+    await tester.pump(const Duration(milliseconds: 80));
+    await gesture.cancel();
+    for (var frame = 0; frame < 50; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(IosShell.tab.value, 1);
+    expect(IosShell.pagePos.value, closeTo(1, .001));
+    expect(tester.takeException(), isNull);
+    await tester.dragFrom(const Offset(80, 470), const Offset(240, 0));
+    await tester.tap(find.text('我的').last);
+    for (var frame = 0; frame < 60; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(IosShell.tab.value, 2);
+    expect(IosShell.pagePos.value, closeTo(2, .001));
+    expect(IosShell.pageDragging.value, isFalse);
+    expect(tester.takeException(), isNull);
   });
 
   uiTest('更新弹窗：本平台的安装包、更新内容、跳过此版本', (tester) async {

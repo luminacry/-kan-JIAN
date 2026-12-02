@@ -9,7 +9,7 @@ import '../ui/format.dart' show formatPopular;
 import '../ui/icons.dart';
 import '../ui/motion.dart';
 import '../ui/tokens.dart' show Dock, Space;
-import '../ui/widgets.dart' show CoverCaption, CoverImage, Pager, coverHeightFor, kCoverAspect, onScrollEnd;
+import '../ui/widgets.dart' show CoverCaption, CoverImage, Pager, coverHeightFor, coverHeroTag, kCoverAspect, onScrollEnd;
 import 'ios_app.dart';
 import 'ios_mine.dart' show iosEditProxy;
 import 'ios_theme.dart';
@@ -176,7 +176,7 @@ class _IosDiscoverPageState extends State<IosDiscoverPage> {
               mainAxisExtent: (MediaQuery.sizeOf(context).width - Space.page * 2 - (Space.x3 + 2) * 2) / 3 * kCoverAspect + CoverCaption.extent(MediaQuery.textScalerOf(context)),
             ),
             itemCount: pager.items.isEmpty && pager.loading ? 6 : pager.items.length,
-            itemBuilder: (context, i) => pager.items.isEmpty ? const _GridPlaceholder() : _GridTile(comic: pager.items[i]),
+            itemBuilder: (context, i) => pager.items.isEmpty ? const _GridPlaceholder() : _GridTile(comic: pager.items[i], heroPrefix: 'discover-theme'),
           ),
         ),
       SliverToBoxAdapter(child: _Footer(pager: pager)),
@@ -231,9 +231,13 @@ class _IosDiscoverPageState extends State<IosDiscoverPage> {
                       ]);
                     })
                   : Pressable(
-                      onTap: () => iosOpenDetail(context, list[i]),
+                      onTap: () => iosOpenDetail(context, list[i], heroTag: coverHeroTag('discover-latest:${list[i].pathWord}')),
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        CoverImage(url: list[i].cover, title: list[i].name, width: _railWidth, height: coverHeightFor(_railWidth), radius: 6),
+                        Hero(
+                          tag: coverHeroTag('discover-latest:${list[i].pathWord}'),
+                          createRectTween: (b, end) => MaterialRectArcTween(begin: b, end: end),
+                          child: CoverImage(url: list[i].cover, title: list[i].name, width: _railWidth, height: coverHeightFor(_railWidth), radius: 7),
+                        ),
                         const SizedBox(height: _railGapCover),
                         // 书名固定两行高、贴底对齐：一行书名和两行书名的作者行
                         // 落在同一条基线上，也不会把卡片撑高。
@@ -314,8 +318,9 @@ class _RankRow extends StatelessWidget {
             r.rise > 0 ? '▲${r.rise}' : (r.rise < 0 ? '▼${-r.rise}' : '—'),
             style: TextStyle(fontSize: 13, color: r.rise > 0 ? IosColors.accent : IosColors.muted),
           );
+    final heroTag = coverHeroTag('discover-rank:${r.comic.pathWord}');
     return Pressable(
-      onTap: () => iosOpenDetail(context, r.comic),
+      onTap: () => iosOpenDetail(context, r.comic, heroTag: heroTag),
       child: Padding(
         padding: const EdgeInsets.only(left: Space.page),
         child: Row(children: [
@@ -324,7 +329,11 @@ class _RankRow extends StatelessWidget {
             child: Text('${r.sort}', textAlign: TextAlign.center, style: TextStyle(fontSize: top ? 20 : 17, fontWeight: FontWeight.w600, color: top ? IosColors.accent : IosColors.muted)),
           ),
           const SizedBox(width: 12),
-          CoverImage(url: r.comic.cover, title: r.comic.name, width: 46, height: coverHeightFor(46), radius: 4),
+          Hero(
+            tag: heroTag,
+            createRectTween: (b, end) => MaterialRectArcTween(begin: b, end: end),
+            child: CoverImage(url: r.comic.cover, title: r.comic.name, width: 46, height: coverHeightFor(46), radius: 5),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Container(
@@ -352,17 +361,26 @@ class _RankRow extends StatelessWidget {
 }
 
 class _GridTile extends StatelessWidget {
-  const _GridTile({required this.comic});
+  const _GridTile({required this.comic, required this.heroPrefix});
 
   final ComicBrief comic;
+  final String heroPrefix;
 
   @override
-  Widget build(BuildContext context) => Pressable(
-        onTap: () => iosOpenDetail(context, comic),
+  Widget build(BuildContext context) {
+    final heroTag = coverHeroTag('$heroPrefix:${comic.pathWord}');
+    return Pressable(
+        onTap: () => iosOpenDetail(context, comic, heroTag: heroTag),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           AspectRatio(
             aspectRatio: 1 / kCoverAspect,
-            child: LayoutBuilder(builder: (context, c) => CoverImage(url: comic.cover, title: comic.name, width: c.maxWidth, height: c.maxHeight, radius: 6)),
+            child: LayoutBuilder(
+              builder: (context, c) => Hero(
+                tag: heroTag,
+                createRectTween: (b, end) => MaterialRectArcTween(begin: b, end: end),
+                child: CoverImage(url: comic.cover, title: comic.name, width: c.maxWidth, height: c.maxHeight, radius: 7),
+              ),
+            ),
           ),
           // 规格和书架网格共用 [CoverCaption]：同一个三列网格，两页不能一个
           // 8/15/13、一个 7/14/12，也不能一边固定两行、一边只给一行。
@@ -392,6 +410,7 @@ class _GridTile extends StatelessWidget {
           ),
         ]),
       );
+  }
 }
 
 class _GridPlaceholder extends StatelessWidget {
@@ -547,7 +566,7 @@ class _IosLatestPageState extends State<IosLatestPage> {
                         mainAxisExtent: (MediaQuery.sizeOf(context).width - Space.page * 2 - (Space.x3 + 2) * 2) / 3 * kCoverAspect + CoverCaption.extent(MediaQuery.textScalerOf(context)),
                       ),
                       itemCount: _pager.items.isEmpty && _pager.loading ? 9 : _pager.items.length,
-                      itemBuilder: (context, i) => _pager.items.isEmpty ? const _GridPlaceholder() : _GridTile(comic: _pager.items[i]),
+                      itemBuilder: (context, i) => _pager.items.isEmpty ? const _GridPlaceholder() : _GridTile(comic: _pager.items[i], heroPrefix: 'latest-page'),
                     ),
                   ),
                 SliverToBoxAdapter(child: _Footer(pager: _pager)),

@@ -36,6 +36,10 @@ class IosColors {
   /// 强调 = 主文字色。不再有独立色相，详见类注释。
   static Color get accent => ink;
 
+  /// 底部液态玻璃 Dock 激活态强调蓝（参考 Nemu / iOS HIG）。
+  /// 仅用于底栏激活图标与标签，全页内容层严格保持纯黑白灰。
+  static Color get dockAccent => isDark ? const Color(0xFF6C92FF) : const Color(0xFF0066E6);
+
   /// 需要在深色块（例如封面上的角标）上写字时用它。
   static Color get accentSoft => faint;
   static Color get tab => isDark ? dMuted : const Color(0xFF5A5B62);

@@ -40,13 +40,38 @@ void main() {
     expect(inits, 1);
   }, variant: both);
 
-  testWidgets('阅读器转场结束后不重新挂载', (t) async {
+  testWidgets('阅读器转场结束后不重新挂载，结束缩放归 1', (t) async {
     var inits = 0;
     await t.pumpWidget(_launcher(() => readerRoute((_) => _Probe(onInit: () => inits++))));
     await t.tap(find.text('go'));
     await t.pumpAndSettle();
     expect(inits, 1);
+    final scales = t.widgetList<Transform>(find.byType(Transform)).map((w) => w.transform.getMaxScaleOnAxis()).toList();
+    expect(scales.every((s) => (s - 1).abs() < 0.001), isTrue);
   }, variant: both);
+
+  testWidgets('详情页 Hero 路由：340/260ms、不重新挂载、结束缩放归 1', (t) async {
+    final route = detailRoute<void>((_) => const SizedBox()) as PageRoute<void>;
+    expect(route.transitionDuration, Motion.ms(340));
+    expect(route.reverseTransitionDuration, Motion.ms(260));
+    expect(route.reverseTransitionDuration, lessThan(route.transitionDuration));
+
+    var inits = 0;
+    await t.pumpWidget(_launcher(() => detailRoute((_) => _Probe(onInit: () => inits++))));
+    await t.tap(find.text('go'));
+    await t.pumpAndSettle();
+    expect(find.text('probe'), findsOneWidget);
+    expect(inits, 1);
+    final scales = t.widgetList<Transform>(find.byType(Transform)).map((w) => w.transform.getMaxScaleOnAxis()).toList();
+    expect(scales.every((s) => (s - 1).abs() < 0.001), isTrue);
+  }, variant: both);
+
+  test('克制弹簧曲线（ζ≈0.82）：轻微过冲且落在 1.0', () {
+    final peak = [for (var i = 1; i < 100; i++) Motion.spring.transform(i / 100)].reduce((a, b) => a > b ? a : b);
+    expect(peak, greaterThan(1.0));
+    expect(peak, lessThan(1.03));
+    expect(Motion.spring.transform(1.0), closeTo(1.0, 1e-6));
+  });
 
   testWidgets('面板：进出动画结束不重新挂载，下拉超过阈值会关闭', (t) async {
     var inits = 0;

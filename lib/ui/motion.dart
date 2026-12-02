@@ -11,6 +11,10 @@ class Motion {
   Motion._();
 
   static const ease = Cubic(.22, .75, .18, 1);
+
+  /// 克制弹性曲线（对应 ζ=0.82，SpringDescription(mass:1, stiffness:340, damping:30.2)，过冲 ~1%）。
+  static const spring = Cubic(.24, 1.06, .42, 1);
+
   static const exit = Cubic(.4, 0, 1, 1);
 
   static bool get android => defaultTargetPlatform == TargetPlatform.android;
@@ -35,9 +39,13 @@ class Motion {
 /// Android 用设计稿的短位移淡入：新页从右侧 20px 归位，旧页向左 8px 淡出；返回反向。
 Route<T> appRoute<T>(WidgetBuilder builder) => Motion.android ? ShiftFadeRoute<T>(builder: builder, distance: 20) : CupertinoPageRoute<T>(builder: builder);
 
-/// 进入 / 离开阅读器：两端都只做透明度交接，画面不横移。
+/// 作品详情页转场：配合封面 [Hero] 共享元素飞行，背景做柔和缩放与透明度交接。
+/// 返回时封面原路飞回书架/发现原格，避免生硬切镜。
+Route<T> detailRoute<T>(WidgetBuilder builder) => _DetailHeroRoute<T>(builder: builder);
+
+/// 进入 / 离开阅读器：开卷轻缩放（0.955 → 1.0）+ 透明度交接，画面不横移。
 /// 也不挂左缘返回手势：它会和横向翻页抢手势。返回用左上角按钮或系统返回。
-Route<T> readerRoute<T>(WidgetBuilder builder) => ShiftFadeRoute<T>(builder: builder, distance: 0);
+Route<T> readerRoute<T>(WidgetBuilder builder) => _ReaderOpenRoute<T>(builder: builder);
 
 /// 搜索页：从触发它的那个控件「长出来」，而不是整页侧滑进来。
 ///
@@ -115,6 +123,125 @@ class _GrowFadeRoute<T> extends PageRoute<T> {
         return Opacity(
           opacity: opacity.clamp(0.0, 1.0),
           child: Transform.scale(scale: scale.clamp(.92, 1.0), alignment: Alignment(ax, ay), child: child),
+        );
+      },
+    );
+  }
+}
+
+/// 作品详情共享封面飞行转场：Hero 封面在顶层平滑接力，页面主体以克制弹簧淡入。
+class _DetailHeroRoute<T> extends PageRoute<T> {
+  _DetailHeroRoute({required this.builder});
+
+  final WidgetBuilder builder;
+
+  @override
+  bool get opaque => true;
+
+  @override
+  Color? get barrierColor => null;
+
+  @override
+  String? get barrierLabel => null;
+
+  @override
+  bool get maintainState => true;
+
+  @override
+  Duration get transitionDuration => Motion.ms(340);
+
+  @override
+  Duration get reverseTransitionDuration => Motion.ms(260);
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) => builder(context);
+
+  @override
+  Widget buildTransitions(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+    final reduced = Motion.reduced(context);
+    return AnimatedBuilder(
+      animation: Listenable.merge([animation, secondaryAnimation]),
+      child: child,
+      builder: (context, child) {
+        var opacity = 1.0;
+        var scale = 1.0;
+        final t = animation.value;
+        if (!reduced && t < 1) {
+          if (animation.status == AnimationStatus.reverse) {
+            final k = Motion.exit.transform(1 - t);
+            opacity = 1 - k;
+            scale = 1 - .025 * k;
+          } else {
+            final p = Motion.ease.transform(t);
+            opacity = p;
+            scale = .975 + .025 * Motion.spring.transform(t);
+          }
+        }
+        final s = secondaryAnimation.value;
+        if (!reduced && s > 0) {
+          final p = Motion.ease.transform(s);
+          scale *= 1 - .035 * p;
+          opacity *= 1 - .35 * p;
+        }
+        return Opacity(
+          opacity: opacity.clamp(0.0, 1.0),
+          child: Transform.scale(scale: scale, child: child),
+        );
+      },
+    );
+  }
+}
+
+/// 阅读器开卷转场：以克制弹性从 0.955 轻缩放铺满全屏，退出时柔和收回。
+class _ReaderOpenRoute<T> extends PageRoute<T> {
+  _ReaderOpenRoute({required this.builder});
+
+  final WidgetBuilder builder;
+
+  @override
+  bool get opaque => true;
+
+  @override
+  Color? get barrierColor => null;
+
+  @override
+  String? get barrierLabel => null;
+
+  @override
+  bool get maintainState => true;
+
+  @override
+  Duration get transitionDuration => Motion.ms(320);
+
+  @override
+  Duration get reverseTransitionDuration => Motion.ms(230);
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) => builder(context);
+
+  @override
+  Widget buildTransitions(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+    final reduced = Motion.reduced(context);
+    return AnimatedBuilder(
+      animation: animation,
+      child: child,
+      builder: (context, child) {
+        final t = animation.value;
+        if (reduced || t >= 1) {
+          return Opacity(opacity: 1, child: Transform.scale(scale: 1, child: child));
+        }
+        if (animation.status == AnimationStatus.reverse) {
+          final k = Motion.exit.transform(1 - t);
+          return Opacity(
+            opacity: (1 - k).clamp(0.0, 1.0),
+            child: Transform.scale(scale: 1 - .04 * k, child: child),
+          );
+        }
+        final p = Motion.ease.transform(t);
+        final sp = Motion.spring.transform(t);
+        return Opacity(
+          opacity: p.clamp(0.0, 1.0),
+          child: Transform.scale(scale: .955 + .045 * sp, child: child),
         );
       },
     );
@@ -268,8 +395,9 @@ class _SheetRoute<T> extends PopupRoute<T> {
           dy = d * k;
         } else {
           final p = Motion.ease.transform(t);
+          final sp = Motion.spring.transform(t);
           opacity = .15 + .85 * p;
-          dy = d * (1 - p);
+          dy = d * (1 - sp);
         }
         return Opacity(
           opacity: opacity.clamp(0.0, 1.0),
@@ -343,8 +471,8 @@ class ChromeReveal extends StatelessWidget {
         curve: Motion.ease,
         child: TweenAnimationBuilder<double>(
           tween: Tween(end: visible ? 0 : dy),
-          duration: Motion.of(context, 240),
-          curve: Motion.ease,
+          duration: Motion.of(context, 280),
+          curve: visible ? Motion.spring : Motion.exit,
           builder: (_, v, c) => Transform.translate(offset: Offset(0, v), child: c),
           child: child,
         ),

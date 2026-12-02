@@ -1,3 +1,5 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
@@ -9,15 +11,16 @@ import '../ui/format.dart' show formatPopular;
 import '../ui/icons.dart';
 import '../ui/motion.dart';
 import '../ui/tokens.dart' show ScrollEdge;
-import '../ui/widgets.dart' show CoverImage, coverHeightFor, revealChapterRow;
+import '../ui/widgets.dart' show CoverImage, coverHeightFor, coverHeroTag, revealChapterRow;
 import 'ios_app.dart';
 import 'ios_discover.dart' show IosNetworkError;
 import 'ios_theme.dart';
 
 class IosDetailPage extends StatefulWidget {
-  const IosDetailPage({super.key, required this.comic});
+  const IosDetailPage({super.key, required this.comic, this.heroTag});
 
   final ComicBrief comic;
+  final String? heroTag;
 
   @override
   State<IosDetailPage> createState() => _IosDetailPageState();
@@ -26,12 +29,14 @@ class IosDetailPage extends StatefulWidget {
 class _IosDetailPageState extends State<IosDetailPage> {
   final _store = LibraryStore.instance;
   late final _browser = ChapterBrowser(widget.comic.pathWord);
+  final _scroll = ScrollController();
   final _currentKey = GlobalKey();
   final _firstKey = GlobalKey();
   ComicDetail? _detail;
   String? _error;
   bool _briefOpen = false;
   bool _pendingLocate = false;
+  bool _showBarTitle = false;
 
   String get _pw => widget.comic.pathWord;
   ComicBrief get _comic => _detail?.comic ?? widget.comic;
@@ -41,15 +46,23 @@ class _IosDetailPageState extends State<IosDetailPage> {
     super.initState();
     _store.addListener(_refresh);
     _browser.addListener(_onBrowser);
+    _scroll.addListener(_onScroll);
     _load();
   }
 
   @override
   void dispose() {
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
     _store.removeListener(_refresh);
     _browser.removeListener(_onBrowser);
     _browser.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    final show = _scroll.hasClients && _scroll.offset > 210;
+    if (show != _showBarTitle && mounted) setState(() => _showBarTitle = show);
   }
 
   void _refresh() {
@@ -133,38 +146,57 @@ class _IosDetailPageState extends State<IosDetailPage> {
     final top = MediaQuery.paddingOf(context).top;
     return Scaffold(
       body: Stack(children: [
-        Positioned.fill(
-          child: CustomScrollView(physics: const BouncingScrollPhysics(), slivers: [
-            SliverToBoxAdapter(child: SizedBox(height: top + 60)),
-            SliverToBoxAdapter(child: _header(d, entry)),
-            if (d == null)
-              SliverToBoxAdapter(child: _error != null ? IosNetworkError(message: _error!, onRetry: _load) : const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator.adaptive())))
-            else ...[
-              SliverToBoxAdapter(child: _meta(d)),
-              SliverToBoxAdapter(child: _catalogHeader(d)),
-              _chapterList(entry, d.isLock),
-              SliverToBoxAdapter(child: _listStatus()),
-            ],
-            const SliverToBoxAdapter(child: SizedBox(height: 120)),
-          ]),
+        // 真实封面全出血柔焦氛围背景：向上延伸至状态栏与灵动岛后方，向下 5 段羽化融进底色。
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: top + 440,
+          child: RepaintBoundary(
+            child: _CoverBackdrop(url: _comic.cover, title: _comic.name),
+          ),
         ),
-        // 顶部渐进式模糊 + 玻璃按钮。和书架 / 发现共用同一套 [EdgeBlur]：
-        // 单通道 backdrop shader，从边缘深处向带子内沿渐弱到 0，不会像叠
-        // 多层 BackdropFilter 那样在层间留台阶。
-        //
-        // 这里比首页那两条带子浓一档（tint .6 对 .45）：首页大标题会随内容
-        // 滚走，压在带子底下的只有封面；详情页的「作品详情」是个常驻标题，
-        // 底下一直有封面和正文在走，底色太淡标题就会糊进插图里。
+        Positioned.fill(
+          child: CustomScrollView(
+            controller: _scroll,
+            physics: const BouncingScrollPhysics(),
+            slivers: [
+              SliverToBoxAdapter(child: SizedBox(height: top + 56)),
+              SliverToBoxAdapter(child: _header(d, entry)),
+              if (d == null)
+                SliverToBoxAdapter(
+                  child: _error != null
+                      ? IosNetworkError(message: _error!, onRetry: _load)
+                      : const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator.adaptive())),
+                )
+              else ...[
+                SliverToBoxAdapter(child: FadeSlideIn(dy: 12, ms: 320, delayMs: 80, child: _meta(d))),
+                SliverToBoxAdapter(child: FadeSlideIn(dy: 12, ms: 340, delayMs: 120, child: _catalogHeader(d))),
+                _chapterList(entry, d.isLock),
+                SliverToBoxAdapter(child: _listStatus()),
+              ],
+              const SliverToBoxAdapter(child: SizedBox(height: 120)),
+            ],
+          ),
+        ),
+        // 首屏顶栏透明无标题，滚过封面后才平滑切入毛玻璃书名顶栏，避免压在简介上浑浊。
         Positioned(
           left: 0,
           right: 0,
           top: 0,
-          child: EdgeBlur(
-            height: top + 64,
-            sigma: ScrollEdge.topSigma,
-            tint: IosColors.bg,
-            tintAlpha: .6,
-            reduce: GlassScope.reduced(context),
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: _showBarTitle ? 1 : 0,
+              duration: Motion.of(context, 180),
+              curve: Motion.ease,
+              child: EdgeBlur(
+                height: top + 58,
+                sigma: ScrollEdge.topSigma,
+                tint: IosColors.bg,
+                tintAlpha: .86,
+                reduce: GlassScope.reduced(context),
+              ),
+            ),
           ),
         ),
         Positioned(
@@ -173,13 +205,28 @@ class _IosDetailPageState extends State<IosDetailPage> {
           right: 16,
           child: Row(children: [
             GlassButton(icon: 'chevronLeft', label: '返回', onTap: () => Navigator.pop(context)),
-            Expanded(child: Text('作品详情', textAlign: TextAlign.center, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: IosColors.ink))),
+            Expanded(
+              child: IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: _showBarTitle ? 1 : 0,
+                  duration: Motion.of(context, 180),
+                  curve: Motion.ease,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      _comic.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: IosColors.ink),
+                    ),
+                  ),
+                ),
+              ),
+            ),
             GlassButton(icon: 'ellipsis', label: '更多操作', onTap: _detail == null ? null : _menu),
           ]),
         ),
-        // 底部同样要一条，锚在屏幕底边——「开始阅读」那颗胶囊是悬浮控件，
-        // 它外侧的内容滚到系统手势区时，得有一层薄过渡，否则会硬切。
-        // 力度沿用底部那套小值（6.0 / .28），它只是让胶囊浮起来，不是遮罩。
         Positioned(
           left: 0,
           right: 0,
@@ -189,68 +236,169 @@ class _IosDetailPageState extends State<IosDetailPage> {
             sigma: ScrollEdge.bottomSigma,
             side: EdgeBlurSide.bottom,
             tint: IosColors.bg,
-            tintAlpha: ScrollEdge.bottomTint,
+            tintAlpha: .68,
             reduce: GlassScope.reduced(context),
           ),
         ),
-        if (d != null) _resumeBar(entry, d.isLock),
+        if (d != null && _showBarTitle) _resumeBar(entry, d.isLock),
       ]),
     );
   }
 
+  /// Nemu 风格居中剧场大封面 Hero：共享封面飞落 + [微缩封 继续阅读] + 液态玻璃圆形追更钮。
   Widget _header(ComicDetail? d, ShelfEntry? entry) {
-    final following = entry != null;
+    final following = _store.isFollowed(_pw);
+    final started = entry?.started ?? false;
+    final locked = d?.isLock ?? false;
+    const coverW = 156.0;
+    final coverH = coverHeightFor(coverW);
+    final statusLine = [
+      _comic.authorText,
+      if (d != null && d.status.isNotEmpty) d.status,
+      if (d != null && d.region.isNotEmpty) d.region,
+    ].join(' · ');
+    final ctaLabel = started ? '继续阅读 · ${entry!.chapterName}' : (locked ? '会员章节' : '开始阅读');
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        DecoratedBox(
-          decoration: BoxDecoration(borderRadius: BorderRadius.circular(6), boxShadow: const [BoxShadow(color: Color(0x2E1A1A28), blurRadius: 14, offset: Offset(0, 6))]),
-          child: CoverImage(url: _comic.cover, title: _comic.name, width: 112, height: coverHeightFor(112), radius: 6),
-        ),
-        const SizedBox(width: 18),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (d != null) Text([d.status, d.region].where((s) => s.isNotEmpty).join(' · '), style: TextStyle(fontSize: 13, color: d.finished ? IosColors.muted : IosColors.accent)),
-            const SizedBox(height: 6),
-            Text(_comic.name, maxLines: 3, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 26, height: 1.2, fontWeight: FontWeight.w700, color: IosColors.ink)),
-            const SizedBox(height: 8),
-            Text(_comic.authorText, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 15, color: IosColors.muted)),
-            if (d != null) ...[
-              const SizedBox(height: 4),
-              Text('人气 ${formatPopular(d.comic.popular)}', style: TextStyle(fontSize: 15, color: IosColors.muted)),
-              const SizedBox(height: 10),
-              Pressable(
-                haptic: true,
-                onTap: _toggleFollow,
-                semanticLabel: following ? '取消追更' : '追更',
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    BounceOnChange(value: following, child: AppIcon(following ? 'bookmarkFilled' : 'bookmark', size: 19, color: IosColors.accent, stroke: 1.8)),
-                    const SizedBox(width: 6),
-                    Text(following ? '已追更' : '追更', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: IosColors.ink)),
-                  ]),
-                ),
+      padding: const EdgeInsets.fromLTRB(22, 6, 22, 4),
+      child: Column(
+        children: [
+          Hero(
+            tag: widget.heroTag ?? coverHeroTag(_pw),
+            createRectTween: (b, end) => MaterialRectArcTween(begin: b, end: end),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  BoxShadow(
+                    color: IosColors.isDark ? const Color(0x88000000) : const Color(0x38141518),
+                    blurRadius: 30,
+                    offset: const Offset(0, 14),
+                  ),
+                ],
               ),
-            ],
-          ]),
-        ),
-      ]),
+              child: CoverImage(url: _comic.cover, title: _comic.name, width: coverW, height: coverH, radius: 12),
+            ),
+          ),
+          const SizedBox(height: 16),
+          FadeSlideIn(
+            dy: 10,
+            ms: 280,
+            delayMs: 40,
+            child: Column(
+              children: [
+                Text(
+                  _comic.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 22, height: 1.25, fontWeight: FontWeight.w700, letterSpacing: -0.3, color: IosColors.ink),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  statusLine,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13.5, color: IosColors.muted),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Opacity(
+                      opacity: locked ? .45 : 1,
+                      child: Pressable(
+                        onTap: (d == null || locked) ? null : _resume,
+                        child: Container(
+                          height: 46,
+                          constraints: const BoxConstraints(maxWidth: 230),
+                          padding: const EdgeInsets.fromLTRB(11, 0, 18, 0),
+                          decoration: BoxDecoration(
+                            color: IosColors.accent,
+                            borderRadius: BorderRadius.circular(23),
+                            boxShadow: const [BoxShadow(color: Color(0x28141518), blurRadius: 16, offset: Offset(0, 6))],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              CoverImage(url: _comic.cover, title: _comic.name, width: 22, height: 29, radius: 4, spineMask: false),
+                              const SizedBox(width: 9),
+                              Flexible(
+                                child: Text(
+                                  ctaLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: IosColors.onAccent),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Pressable(
+                      haptic: true,
+                      onTap: d == null ? null : _toggleFollow,
+                      semanticLabel: following ? '取消追更' : '追更',
+                      child: Glass(
+                        radius: 23,
+                        child: SizedBox(
+                          width: 46,
+                          height: 46,
+                          child: Center(
+                            child: BounceOnChange(
+                              value: following,
+                              child: AppIcon(following ? 'check' : 'bookmark', size: 19, color: IosColors.ink, stroke: 2),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _meta(ComicDetail d) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (d.themes.isNotEmpty)
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final t in d.themes)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(color: IosColors.faint, borderRadius: BorderRadius.circular(8)),
-                  child: Text(t, style: TextStyle(fontSize: 13, color: IosColors.ink)),
-                ),
-            ]),
+          if (d.themes.isNotEmpty || d.comic.popular > 0)
+            Center(
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final t in d.themes)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: IosColors.isDark ? const Color(0x14FFFFFF) : const Color(0x99FFFFFF),
+                        border: Border.all(color: IosColors.line, width: .6),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(t, style: TextStyle(fontSize: 12, color: IosColors.muted)),
+                    ),
+                  if (d.comic.popular > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: IosColors.isDark ? const Color(0x14FFFFFF) : const Color(0x99FFFFFF),
+                        border: Border.all(color: IosColors.line, width: .6),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text('人气 ${formatPopular(d.comic.popular)}', style: TextStyle(fontSize: 12, color: IosColors.muted)),
+                    ),
+                ],
+              ),
+            ),
           const SizedBox(height: 16),
           Row(children: [
             Text('更新至 ', style: TextStyle(fontSize: 15, color: IosColors.muted)),
@@ -453,6 +601,64 @@ class _IosDetailPageState extends State<IosDetailPage> {
             ),
           ),
         ]),
+      ),
+    );
+  }
+}
+
+/// 真实封面全出血柔焦氛围层：向上覆盖状态栏后方，向下平滑羽化融进页面底色。
+class _CoverBackdrop extends StatelessWidget {
+  const _CoverBackdrop({required this.url, required this.title});
+
+  final String url;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = IosColors.bg;
+    final dark = IosColors.isDark;
+    final reduced = GlassScope.reduced(context);
+    if (url.isEmpty || reduced) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [IosColors.faint, bg],
+          ),
+        ),
+      );
+    }
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Transform.scale(
+            scale: 1.18,
+            child: ImageFiltered(
+              imageFilter: ImageFilter.blur(sigmaX: 42, sigmaY: 42),
+              child: Opacity(
+                opacity: dark ? .52 : .68,
+                child: CoverImage(url: url, title: title, width: 320, height: 420, radius: 0, spineMask: false),
+              ),
+            ),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0, .44, .78, 1],
+                colors: [
+                  bg.withValues(alpha: dark ? .20 : .26),
+                  bg.withValues(alpha: dark ? .42 : .38),
+                  bg.withValues(alpha: dark ? .88 : .86),
+                  bg,
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
