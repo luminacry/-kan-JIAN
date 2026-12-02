@@ -48,6 +48,7 @@ class ComicBrief {
     required this.name,
     required this.pathWord,
     required this.cover,
+    this.uuid = '',
     this.authors = const [],
     this.popular = 0,
     this.updated = '',
@@ -57,6 +58,9 @@ class ComicBrief {
   final String name;
   final String pathWord;
   final String cover;
+
+  /// 源站漫画 UUID（`detail` / 书架接口返回），用于双向同步收藏接口 `comic_id`。
+  final String uuid;
   final List<String> authors;
   final int popular;
   final String updated;
@@ -79,6 +83,7 @@ class ComicBrief {
         name: _str(j['name']),
         pathWord: _str(j['path_word']),
         cover: _str(j['cover']),
+        uuid: _str(j['uuid']),
         authors: _maps(j['author']).map((a) => _str(a['name'])).toList(),
         popular: _int(j['popular']),
         updated: _str(j['datetime_updated']),

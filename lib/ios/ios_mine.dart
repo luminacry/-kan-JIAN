@@ -26,14 +26,16 @@ Future<void> iosEditProxy(BuildContext context) async {
   final v = await showIosPrompt(
     context,
     title: '网络代理',
-    message: '留空即跟随系统（VPN 类代理自动生效）。需要 HTTP 代理时填写 host:port，重启应用后生效。',
+    message: '留空即跟随系统（VPN 类代理自动生效）。需要 HTTP 代理时填写 host:port，保存后立即生效。',
     initial: prefs.proxy,
     placeholder: '例如 192.168.1.10:7890',
     confirm: '保存',
   );
   if (v == null) return;
-  prefs.proxy = v;
-  if (context.mounted) showIosToast(context, '已保存，重启应用后生效');
+  final normalized = v.trim().replaceAll('。', '.').replaceAll('：', ':').replaceAll(RegExp(r'\s+'), '');
+  prefs.proxy = normalized;
+  applyNetworkProxy(prefs.proxy);
+  if (context.mounted) showIosToast(context, prefs.proxy.isEmpty ? '已恢复跟随系统并立即生效' : '网络代理已保存并立即生效');
 }
 
 /// 「我的」：母项列表。每项点进去才是子项，一屏只留一件事，

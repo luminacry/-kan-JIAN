@@ -5,6 +5,7 @@ import '../core/account.dart';
 import '../core/api.dart' show ApiException;
 import '../core/wenku.dart';
 import '../ui/motion.dart';
+import 'ios_copy_login.dart';
 import 'ios_settings.dart' show SettingsPage;
 import 'ios_theme.dart';
 import 'ios_wenku.dart';
@@ -56,6 +57,16 @@ class _IosAccountPageState extends State<IosAccountPage> {
       if (mounted) showIosToast(context, _account.error == null ? '已登录并同步' : '已登录，同步失败：${_account.error}');
     } on ApiException catch (e) {
       if (mounted) showIosToast(context, e.message);
+    }
+  }
+
+  Future<void> _webLogin() async {
+    final ok = await Navigator.of(context).push<bool>(
+      appRoute<bool>((_) => IosCopyWebLoginPage(initialUsername: _user.text)),
+    );
+    if (ok == true && mounted) {
+      _pass.clear();
+      showIosToast(context, _account.error == null ? '已登录并同步' : '已登录，同步失败：${_account.error}');
     }
   }
 
@@ -148,11 +159,21 @@ class _IosAccountPageState extends State<IosAccountPage> {
         ),
       ),
     ),
+    Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Center(
+        child: TextAction(
+          label: _account.busy ? '请稍候…' : '使用官网网页登录（遇风控或注册时可用）',
+          color: IosColors.muted,
+          onTap: _account.busy ? null : _webLogin,
+        ),
+      ),
+    ),
     const InsetGroup(
       title: '会同步什么',
-      footer: '同步只从拷贝漫画到栞间：源站书架里的作品会加入追更，浏览历史会补上本机没有的阅读位置。栞间里的追更暂时不能写回源站。',
+      footer: '已支持双向同步：源站书架与本地追更会双向写回，浏览历史会补上本机没有的阅读位置。',
       children: [
-        IosRow(icon: 'book', title: '书架', subtitle: '源站收藏的漫画 → 栞间追更', chevron: false),
+        IosRow(icon: 'book', title: '书架', subtitle: '源站收藏的漫画 ↔ 栞间追更', chevron: false),
         IosRow(icon: 'history', title: '浏览历史', subtitle: '最后看到的那一话 → 继续阅读', chevron: false),
       ],
     ),
@@ -179,7 +200,7 @@ class _IosAccountPageState extends State<IosAccountPage> {
         alignment: Alignment.topCenter,
         child: InsetGroup(
           title: '同步',
-          footer: '打开应用时会自动同步（30 分钟内同步过就跳过）。同步只从源站到栞间，栞间里的追更暂时不能写回源站。',
+          footer: '打开应用时会自动同步（30 分钟内同步过就跳过）。已登录状态下在详情页追更或书架移出，也会同步更新源站书架。',
           children: [
             IosRow(icon: 'refresh', title: '立即同步', subtitle: status, chevron: false, valueWidget: _account.busy ? const CupertinoActivityIndicator() : null, onTap: _account.busy ? null : _sync),
             if (r != null) ...[

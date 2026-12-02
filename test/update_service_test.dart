@@ -149,6 +149,28 @@ void main() {
       expect(r.release!.version, '0.4.0');
     });
 
+    test('直连 403 限流时自动切换镜像成功，不再直接报失败', () async {
+      final fake = _MirrorAdapter((host) => host == 'api.github.com' ? (403, {'message': 'API rate limit exceeded'}) : (200, release(tag: 'v0.5.0')));
+      UpdateService.instance.adapter = fake;
+      final r = await UpdateService.instance.check();
+      expect(fake.hosts.first, 'api.github.com');
+      expect(fake.hosts.length, 2);
+      expect(r.status, UpdateStatus.available);
+      expect(r.release!.version, '0.5.0');
+    });
+
+    test('全部 API 节点都 403 限流时，走网页 Releases 免限流兜底成功', () async {
+      final fake = _MirrorAdapter((host) {
+        if (host == 'github.com') return (200, {'tag_name': 'v0.5.1'});
+        return (403, {'message': 'API rate limit exceeded'});
+      });
+      UpdateService.instance.adapter = fake;
+      final r = await UpdateService.instance.check();
+      expect(fake.hosts, contains('github.com'));
+      expect(r.status, UpdateStatus.available);
+      expect(r.release!.version, '0.5.1');
+    });
+
     test('镜像返回 200 但不是 Release 内容，继续判定为失败而不是当成新版本', () async {
       final fake = _MirrorAdapter((host) => (200, {'error': 'rate limited'}));
       UpdateService.instance.adapter = fake;

@@ -31,6 +31,7 @@ class ShelfEntry {
     required this.name,
     required this.cover,
     required this.author,
+    this.comicUuid,
     this.group,
     this.chapterUuid,
     this.chapterName,
@@ -53,6 +54,9 @@ class ShelfEntry {
   final String name;
   final String cover;
   final String author;
+
+  /// 源站漫画 UUID（用于双向收藏同步 `/api/v3/member/collect/comic`）。
+  String? comicUuid;
   String? group;
   String? chapterUuid;
   String? chapterName;
@@ -102,6 +106,7 @@ class ShelfEntry {
         'name': name,
         'cover': cover,
         'author': author,
+        'comicUuid': comicUuid,
         'group': group,
         'chapterUuid': chapterUuid,
         'chapterName': chapterName,
@@ -124,6 +129,7 @@ class ShelfEntry {
         name: j['name'] as String,
         cover: j['cover'] as String? ?? '',
         author: j['author'] as String? ?? '',
+        comicUuid: j['comicUuid'] as String?,
         group: j['group'] as String?,
         chapterUuid: j['chapterUuid'] as String?,
         chapterName: j['chapterName'] as String?,
@@ -211,8 +217,10 @@ class LibraryStore extends ChangeNotifier {
           name: d.comic.name,
           cover: d.comic.cover,
           author: d.comic.authorText,
+          comicUuid: d.comic.uuid.isEmpty ? null : d.comic.uuid,
           updatedAt: DateTime.now().millisecondsSinceEpoch,
         );
+    if (d.comic.uuid.isNotEmpty) e.comicUuid = d.comic.uuid;
     _entries[e.id] = e..followed = true;
     applyRemote(d, seen: true);
   }
@@ -221,6 +229,7 @@ class LibraryStore extends ChangeNotifier {
   void applyRemote(ComicDetail d, {bool seen = false, bool notify = true}) {
     final e = _entries[d.comic.pathWord];
     if (e == null) return;
+    if (d.comic.uuid.isNotEmpty) e.comicUuid = d.comic.uuid;
     e
       ..status = d.status
       ..latestChapter = d.lastChapter
@@ -265,18 +274,35 @@ class LibraryStore extends ChangeNotifier {
   /// 追更信息由下一次书架同步补齐（[applyRemote] 第一次同步不会把它们标成「有更新」）。返回新加入书架的数量。
   int mergeRemoteShelf(Iterable<ComicBrief> comics) {
     var added = 0;
+    var dirty = false;
     for (final c in comics) {
       if (c.pathWord.isEmpty) continue;
       final e = _entries[c.pathWord];
       if (e == null) {
-        _entries[c.pathWord] = ShelfEntry(id: c.pathWord, kind: ShelfKind.manga, name: c.name, cover: c.cover, author: c.authorText, updatedAt: 1);
+        _entries[c.pathWord] = ShelfEntry(
+          id: c.pathWord,
+          kind: ShelfKind.manga,
+          name: c.name,
+          cover: c.cover,
+          author: c.authorText,
+          comicUuid: c.uuid.isEmpty ? null : c.uuid,
+          updatedAt: 1,
+        );
         added++;
-      } else if (!e.followed) {
-        e.followed = true;
-        added++;
+        dirty = true;
+      } else {
+        if (c.uuid.isNotEmpty && e.comicUuid != c.uuid) {
+          e.comicUuid = c.uuid;
+          dirty = true;
+        }
+        if (!e.followed) {
+          e.followed = true;
+          added++;
+          dirty = true;
+        }
       }
     }
-    if (added > 0) _save();
+    if (dirty) _save();
     return added;
   }
 
