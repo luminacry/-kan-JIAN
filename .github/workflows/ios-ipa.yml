@@ -1,9 +1,25 @@
 # iOS 安装包：在 macOS 上构建未签名的 IPA。
-# 手动运行时只上传为构建产物；发布 Release 时同时附到该 Release，应用内更新据此识别 iOS 新版本。
+# 手动运行时默认只上传为构建产物，填入 release_tag 则检出对应 Tag 并在构建后补传到该 Release；
+# 发布 Release 时自动附到该 Release，应用内更新据此识别 iOS 新版本。
+# 默认使用 macos-26-intel（4 核 14 GB，含 Xcode 26.6 / iOS 26 SDK）避开 macOS arm64 免费池排队拥堵；
+# 若首选 Runner 因容量不足未能分配机器，自动回退到另一架构的 macOS 26 Runner。
 name: iOS IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：检出并补传 IPA 到指定 Release Tag（如 v0.5.1）'
+        required: false
+        type: string
+      runner:
+        description: '首选 macOS Runner'
+        required: false
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-26
   release:
     types: [published]
 
@@ -12,10 +28,36 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: macos-26
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.runner) || 'macos-26-intel' }}
     timeout-minutes: 45
+    outputs:
+      runner_acquired: ${{ steps.target.outputs.acquired }}
     steps:
+      - name: 解析构建目标
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          echo "acquired=true" >> "$GITHUB_OUTPUT"
+          raw_tag="${EVENT_TAG:-$INPUT_TAG}"
+          raw_tag="${raw_tag#"${raw_tag%%[![:space:]]*}"}"
+          raw_tag="${raw_tag%"${raw_tag##*[![:space:]]}"}"
+          if [ -n "$raw_tag" ]; then
+            case "$raw_tag" in
+              v*) tag="$raw_tag" ;;
+              *)  tag="v$raw_tag" ;;
+            esac
+            echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "checkout_ref=$tag" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.target.outputs.checkout_ref }}
 
       - uses: subosito/flutter-action@v2
         with:
@@ -47,11 +89,91 @@ jobs:
           if-no-files-found: error
 
       - name: 附到 Release
-        if: github.event_name == 'release'
+        if: steps.target.outputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ steps.target.outputs.release_tag }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if gh release upload "$RELEASE_TAG" "$IPA" --clobber; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              delay=$((attempt * 10))
+              echo "::warning::IPA upload attempt $attempt/5 failed; retrying in $delay seconds."
+              sleep "$delay"
+            fi
+          done
+          echo "::error::Failed to attach IPA to Release $RELEASE_TAG after 5 attempts."
+          exit 1
+
+  ipa-fallback:
+    needs: ipa
+    if: always() && needs.ipa.result != 'success' && needs.ipa.outputs.runner_acquired != 'true'
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.runner == 'macos-26' && 'macos-26-intel') || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - name: 解析构建目标
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          raw_tag="${EVENT_TAG:-$INPUT_TAG}"
+          raw_tag="${raw_tag#"${raw_tag%%[![:space:]]*}"}"
+          raw_tag="${raw_tag%"${raw_tag##*[![:space:]]}"}"
+          if [ -n "$raw_tag" ]; then
+            case "$raw_tag" in
+              v*) tag="$raw_tag" ;;
+              *)  tag="v$raw_tag" ;;
+            esac
+            echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "checkout_ref=$tag" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.target.outputs.checkout_ref }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.9
+          channel: stable
+          cache: true
+
+      - run: xcodebuild -version
+      - run: flutter pub get
+      - run: flutter test
+
+      - name: 构建（不签名）
+        run: flutter build ios --release --no-codesign
+
+      - name: 打包 IPA
+        run: |
+          version=$(sed -n 's/^version: *\([0-9.]*\).*/\1/p' pubspec.yaml)
+          ipa="kanjian-v$version-unsigned.ipa"
+          mkdir -p build/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ipa/Payload/
+          (cd build/ipa && zip -qry "../$ipa" Payload)
+          echo "IPA=build/$ipa" >> "$GITHUB_ENV"
+          shasum -a 256 "build/$ipa"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: kanjian-ios
+          path: ${{ env.IPA }}
+          if-no-files-found: error
+
+      - name: 附到 Release
+        if: steps.target.outputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.target.outputs.release_tag }}
         run: |
           for attempt in 1 2 3 4 5; do
             if gh release upload "$RELEASE_TAG" "$IPA" --clobber; then
