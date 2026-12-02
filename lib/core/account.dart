@@ -16,10 +16,10 @@ class SyncReport {
   final DateTime at;
 }
 
-/// 拷贝漫画账号：登录、保存登录凭证、把源站书架和浏览历史合并到本地。
+/// 拷贝漫画账号：登录、保存登录凭证、与源站双向同步书架并拉取浏览历史。
 ///
 /// - 只保存登录后拿到的凭证（token）和昵称，**不保存密码**。
-/// - 同步是单向的：源站 → 本地。源站的「加入书架」接口还没打通，本地追更暂时写不回源站。
+/// - 支持双向书架同步：登录/手动同步时拉取源站书架与历史；本地追更 / 移出书架时同步写回源站。
 /// - 每次登录都会让旧凭证失效，短时间多次登录会被源站风控，所以凭证失效前不会自动重新登录。
 class AccountService extends ChangeNotifier {
   AccountService._();
@@ -86,6 +86,38 @@ class AccountService extends ChangeNotifier {
     await sync();
   }
 
+  /// 通过官网网页登录拿到的 token 完成登录并拉取一次个人资料与书架。
+  Future<void> loginWithToken({
+    required String token,
+    String username = '',
+    String nickname = '',
+  }) async {
+    final cleanToken = token.trim();
+    if (cleanToken.isEmpty) throw const ApiException('未读到有效的登录凭证');
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      var u = username.trim();
+      var n = nickname.trim();
+      final info = await MangaApi.instance.memberInfo(cleanToken);
+      final remoteUser = '${info['username'] ?? ''}'.trim();
+      final remoteNick = '${info['nickname'] ?? ''}'.trim();
+      if (remoteUser.isNotEmpty) u = remoteUser;
+      if (remoteNick.isNotEmpty) n = remoteNick;
+      _token = cleanToken;
+      _user = u;
+      _name = n;
+      await _prefs.setString(_kToken, _token!);
+      await _prefs.setString(_kUser, _user);
+      await _prefs.setString(_kName, _name);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+    await sync();
+  }
+
   /// 退出：只清掉本机保存的凭证。已经合并进书架的作品和阅读位置保留。
   Future<void> logout() async {
     _token = null;
@@ -120,7 +152,10 @@ class AccountService extends ChangeNotifier {
       final history = await _all((offset) => api.browsedComics(token, offset: offset));
       final store = LibraryStore.instance;
       final added = store.mergeRemoteShelf(shelf.map((r) => r.comic));
+      // 源站书架条目本身也带 `last_browse`，先与浏览历史一并合并，不覆盖本地已有进度。
       final filled = store.mergeRemoteHistory([
+        for (final s in shelf)
+          if (s.chapterId != null) (comic: s.comic, chapterId: s.chapterId!, chapterName: s.chapterName ?? ''),
         for (final h in history)
           if (h.chapterId != null) (comic: h.comic, chapterId: h.chapterId!, chapterName: h.chapterName ?? ''),
       ]);
@@ -140,6 +175,35 @@ class AccountService extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
+    }
+  }
+
+  /// 双向同步单部漫画的收藏状态到源站。未登录返回 null；成功返回 true；失败返回错误文案（不阻断本地操作）。
+  Future<String?> syncCollect({
+    required String pathWord,
+    String? comicUuid,
+    required bool collect,
+  }) async {
+    final token = _token;
+    if (token == null) return null;
+    try {
+      var uuid = comicUuid?.trim() ?? LibraryStore.instance.entry(pathWord)?.comicUuid ?? '';
+      if (uuid.isEmpty) {
+        final d = await MangaApi.instance.detail(pathWord);
+        uuid = d.comic.uuid;
+        LibraryStore.instance.applyRemote(d, notify: false);
+      }
+      if (uuid.isEmpty) return '源站未返回作品标识，未同步到源站';
+      await MangaApi.instance.setCollect(token, uuid, collect: collect);
+      return '';
+    } on AuthExpired catch (e) {
+      error = e.message;
+      _token = null;
+      await _prefs.remove(_kToken);
+      notifyListeners();
+      return e.message;
+    } on ApiException catch (e) {
+      return e.message;
     }
   }
 

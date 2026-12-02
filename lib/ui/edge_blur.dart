@@ -38,10 +38,11 @@ class EdgeBlur extends StatelessWidget {
   const EdgeBlur({
     super.key,
     required this.height,
-    this.sigma = 14,
+    this.sigma = 20,
+    this.falloff = 1.6,
     this.side = EdgeBlurSide.top,
     this.tint,
-    this.tintAlpha = .5,
+    this.tintAlpha = .38,
     this.reduce = false,
   });
 
@@ -50,6 +51,9 @@ class EdgeBlur extends StatelessWidget {
 
   /// 最靠边处的 sigma；往带子内沿渐弱到 0。
   final double sigma;
+
+  /// 渐弱指数（> 1 时靠边区保持厚实，往内沿迅速柔和归零）。
+  final double falloff;
 
   final EdgeBlurSide side;
 
@@ -73,14 +77,15 @@ class EdgeBlur extends StatelessWidget {
         child: Stack(
           children: [
             // 减少透明度：不模糊。模糊会把字形边缘化开，正好和这个设置要的相反。
-            if (!reduce)
+            if (!reduce && sigma > 0)
               Positioned.fill(
                 child: ProgressiveBlur(
                   maxSigma: sigma,
+                  falloff: falloff,
                   direction: bottom ? ProgressiveBlurDirection.bottomToTop : ProgressiveBlurDirection.topToBottom,
                 ),
               ),
-            if (ink != null)
+            if (ink != null && tintAlpha > 0)
               Positioned.fill(
                 child: DecoratedBox(
                   decoration: BoxDecoration(

@@ -11,17 +11,6 @@ import 'core/wenku.dart';
 import 'core/wenku_web.dart';
 import 'ios/ios_app.dart';
 
-/// 让 dio 与图片加载（dart:io HttpClient）统一走代理，失败时回退直连。
-class _ProxyOverrides extends HttpOverrides {
-  _ProxyOverrides(this.proxy);
-
-  final String proxy;
-
-  @override
-  HttpClient createHttpClient(SecurityContext? context) =>
-      super.createHttpClient(context)..findProxy = (_) => 'PROXY $proxy; DIRECT';
-}
-
 /// Android 和 iOS 用同一套界面（按 iOS 26 设计稿实现，代码在 lib/ios）。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -29,8 +18,7 @@ Future<void> main() async {
   await AccountService.instance.load();
   await WenkuService.instance.load();
   WenkuService.web = WenkuWebFetcher.instance;
-  final proxy = ReaderPrefs.instance.proxy;
-  if (proxy.isNotEmpty) HttpOverrides.global = _ProxyOverrides(proxy);
+  applyNetworkProxy(ReaderPrefs.instance.proxy);
   // 先发出测速请求，不阻塞首帧；请求会等它算完再挑线路。
   MangaApi.instance.warmUp().ignore();
   // 界面按竖屏手机设计；内容画到系统栏后面，悬浮标签栏自己避让手势条。

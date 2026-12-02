@@ -1,13 +1,34 @@
 import 'dart:convert';
+import 'dart:io' show HttpClient, HttpOverrides, SecurityContext;
 import 'dart:math' show Random;
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 
 import 'config.dart';
 import 'models.dart';
 import 'routes.dart';
 import 'store.dart';
+import 'update_service.dart';
+
+class _ProxyOverrides extends HttpOverrides {
+  _ProxyOverrides(this.proxy);
+
+  final String proxy;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      super.createHttpClient(context)..findProxy = (_) => 'PROXY $proxy; DIRECT';
+}
+
+/// 在启动与设置保存时应用（或清除）全局 HTTP 代理，并重建各 HTTP 客户端连接池，无需重启即可生效。
+void applyNetworkProxy(String proxy) {
+  final trimmed = proxy.trim().replaceAll('。', '.').replaceAll('：', ':').replaceAll(RegExp(r'\s+'), '');
+  HttpOverrides.global = trimmed.isEmpty ? null : _ProxyOverrides(trimmed);
+  MangaApi.instance.resetHttpClient();
+  UpdateService.instance.resetHttpClient();
+}
 
 class ApiException implements Exception {
   const ApiException(this.message);
@@ -61,15 +82,47 @@ class MangaApi {
   /// 最近一次请求的结果，供「我的」与网络异常页做诊断。
   final lastError = ValueNotifier<ApiDiagnosis?>(null);
 
+  static const _copyWebUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0';
+  static const _copyWebSecChUa =
+      '"Microsoft Edge";v="155", "Chromium";v="155", "Not(A:Brand";v="24"';
+  static const _copyWebAcceptLanguage =
+      'zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7,en-GB;q=0.6,ru;q=0.5,ja;q=0.4,zh-TW;q=0.3';
+
   final _dio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 12),
     receiveTimeout: const Duration(seconds: 20),
     headers: AppConfig.apiHeaders,
   ));
 
+  /// 独立于 [_dio] 的官网登录客户端：严禁混入 `X-Requested-With: com.manga2020.app`
+  /// 或 Android WebView 请求头，1:1 按 `caolib/kira` 浏览器头直发 `/api/kb/web/login`。
+  final _webDio = Dio(BaseOptions(
+    connectTimeout: const Duration(seconds: 10),
+    receiveTimeout: const Duration(seconds: 15),
+    followRedirects: false,
+    validateStatus: (_) => true,
+  ));
+
+  bool _customAdapter = false;
+
   /// 测试或离线截图时替换网络层，返回本地样例数据。
   @visibleForTesting
-  set adapter(HttpClientAdapter a) => _dio.httpClientAdapter = a;
+  set adapter(HttpClientAdapter a) {
+    _customAdapter = true;
+    _dio.httpClientAdapter = a;
+    _webDio.httpClientAdapter = a;
+  }
+
+  /// 代理变更后重建真实连接池；测试注入的假 adapter 保持不动。
+  void resetHttpClient() {
+    if (_customAdapter) return;
+    _dio.httpClientAdapter.close(force: true);
+    _dio.httpClientAdapter = IOHttpClientAdapter();
+    _webDio.httpClientAdapter.close(force: true);
+    _webDio.httpClientAdapter = IOHttpClientAdapter();
+  }
 
   /// 最近一次成功的主机，供界面显示。
   String get activeHost => RouteSelector.instance.activeHost;
@@ -207,48 +260,242 @@ class MangaApi {
   Future<ChapterContent> chapter(String pathWord, String uuid) async =>
       ChapterContent.fromJson(await _get('/api/v3/comic/$pathWord/chapter/$uuid'));
 
-  /// 网页端账号登录：密码按网页端协议编码为 base64(密码-6位随机数)，同时提交这个随机数。
-  /// 成功返回 `{token, user_id, username, nickname, …}`。每次登录都会让旧凭证失效；
-  /// 短时间多次登录会被源站风控（code 210），失败信息原样返回给用户。
+  /// 账号登录（参考 `caolib/kira`）：
+  /// 1. 优先走拷贝漫画官网通道 `POST {copy4000/copy5000}/api/kb/web/login`
+  ///    （6 位随机数 salt、`base64(密码-salt)`、1:1 浏览器头），**真正支持拷贝官网账号**；
+  /// 2. 仅当源站返回「账户不存在」时再试一次热辣线路 `POST /api/v3/login`
+  ///    （4 位随机数、`source=Official`），兼容早年注册在热辣的账号；
+  /// 3. 收到 IP 风控 / 密码错误等业务拒绝立即抛出，不重复发包触发风控。
   Future<Map<String, dynamic>> login(String username, String password) async {
-    final salt = (100000 + Random.secure().nextInt(900000)).toString();
-    try {
-      final res = await _dio.post<Object>(
-        '${AppConfig.webHost}/api/v1/login',
-        data: {
-          'username': username,
-          'password': base64.encode(utf8.encode('$password-$salt')),
-          'salt': salt,
-          'platform': 1,
-          'version': '3.1.0',
-          'source': '',
-        },
-        options: Options(
-          contentType: Headers.formUrlEncodedContentType,
-          headers: {'referer': '${AppConfig.webHost}/web/login', 'origin': AppConfig.webHost},
-          validateStatus: (s) => s != null && s < 500,
-        ),
-      );
-      final body = res.data is String ? jsonDecode(res.data as String) : res.data;
-      if (body is Map && body['code'] == 200 && body['results'] is Map && (body['results'] as Map)['token'] is String) {
-        return Map<String, dynamic>.from(body['results'] as Map);
+    final cleanUser = username.trim();
+    Object? webError;
+    for (final host in AppConfig.copyWebHosts) {
+      final salt = (100000 + Random.secure().nextInt(900000)).toString();
+      final encoded = base64.encode(utf8.encode('$password-$salt'));
+      try {
+        final res = await _webDio.post<Object>(
+          '$host/api/kb/web/login',
+          data: Uri(queryParameters: {
+            'username': cleanUser,
+            'password': encoded,
+            'salt': salt,
+            'platform': '2',
+            'version': '2025.12.10',
+            'source': 'freeSite',
+          }).query,
+          options: Options(
+            contentType: 'application/x-www-form-urlencoded; charset=UTF-8',
+            headers: {
+              'sec-ch-ua-platform': '"Windows"',
+              'user-agent': _copyWebUserAgent,
+              'accept': 'application/json, text/plain, */*',
+              'sec-ch-ua': _copyWebSecChUa,
+              'sec-ch-ua-mobile': '?0',
+              'platform': '2',
+              'origin': host,
+              'sec-fetch-site': 'same-origin',
+              'sec-fetch-mode': 'cors',
+              'sec-fetch-dest': 'empty',
+              'referer': '$host/web/login/loginByAccount?url=person%2Fhome',
+              'accept-language': _copyWebAcceptLanguage,
+              'cookie': 'webp=1',
+              'priority': 'u=1, i',
+            },
+          ),
+        );
+        if (res.statusCode != null && res.statusCode! >= 500) {
+          webError = ApiException('官网登录接口暂时不可用（HTTP ${res.statusCode}）');
+          continue;
+        }
+        final body = res.data is String ? jsonDecode(res.data as String) : res.data;
+        if (body is Map) {
+          if (res.statusCode == 200 && body['code'] == 200 && body['results'] is Map) {
+            final results = Map<String, dynamic>.from(body['results'] as Map);
+            if ('${results['token'] ?? ''}'.isNotEmpty) {
+              if ('${results['username'] ?? ''}'.trim().isEmpty) results['username'] = cleanUser;
+              return results;
+            }
+          }
+          final detail = body['results'] is Map ? (body['results'] as Map)['detail'] : null;
+          final raw = '${body['message'] ?? body['detail'] ?? detail ?? ''}'.trim();
+          // 官网明确说账号不存在时，回退试一次热辣 `/api/v3/login`。
+          if (raw.contains('不存在')) {
+            return await _loginHotManga(cleanUser, password);
+          }
+          throw ApiException(_friendlyLoginError(raw, res.statusCode));
+        }
+        webError = const ApiException('登录接口返回了无法识别的内容');
+      } on ApiException {
+        rethrow;
+      } on DioException catch (e) {
+        webError = e;
+      } on FormatException {
+        webError = const ApiException('登录接口返回了无法识别的内容');
       }
-      final message = body is Map ? '${body['message'] ?? body['detail'] ?? ''}'.trim() : '';
-      throw ApiException(message.isEmpty ? '登录失败（HTTP ${res.statusCode}）' : message);
-    } on DioException catch (e) {
-      throw ApiException(_describe(e));
-    } on FormatException {
-      throw const ApiException('登录接口返回了无法识别的内容');
     }
+    if (webError is ApiException) throw webError;
+    if (webError is DioException) throw ApiException(_describe(webError));
+    throw const ApiException('无法连接拷贝官网，请检查网络、代理或使用网页登录');
   }
 
-  /// 源站书架（漫画）。
-  Future<PageResult<RemoteComic>> collectedComics(String token, {int offset = 0, int limit = 50}) async =>
-      PageResult.parse(await _get('/api/v3/member/collect/comics', {'limit': limit, 'offset': offset}, token), RemoteComic.fromJson);
+  /// 热辣漫画多线路登录兜底（4 位随机数、`source=Official`、`version=2.2.0`）。
+  Future<Map<String, dynamic>> _loginHotManga(String username, String password) async {
+    final salt = (1000 + Random.secure().nextInt(9000)).toString();
+    final payload = {
+      'username': username,
+      'password': base64.encode(utf8.encode('$password-$salt')),
+      'salt': salt,
+      'source': 'Official',
+      'version': '2.2.0',
+      'platform': 3,
+    };
+    final selector = RouteSelector.instance;
+    final hosts = selector.candidates();
+    Object? lastFailure;
+    for (final host in hosts) {
+      final sw = Stopwatch()..start();
+      try {
+        final res = await _dio.post<Object>(
+          '$host/api/v3/login',
+          data: payload,
+          options: Options(
+            contentType: 'application/x-www-form-urlencoded;charset=utf-8',
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        );
+        final body = res.data is String ? jsonDecode(res.data as String) : res.data;
+        if (body is Map) {
+          if (body['code'] == 200 && body['results'] is Map && (body['results'] as Map)['token'] is String) {
+            selector.reportSuccess(host, sw.elapsedMilliseconds);
+            return Map<String, dynamic>.from(body['results'] as Map);
+          }
+          final detail = body['results'] is Map ? (body['results'] as Map)['detail'] : null;
+          final raw = '${body['message'] ?? body['detail'] ?? detail ?? ''}'.trim();
+          throw ApiException(_friendlyLoginError(raw, res.statusCode));
+        }
+        selector.reportFailure(host);
+        lastFailure = const ApiException('登录接口返回了无法识别的内容');
+      } on ApiException {
+        rethrow;
+      } on DioException catch (e) {
+        selector.reportFailure(host);
+        lastFailure = e;
+      } on FormatException {
+        selector.reportFailure(host);
+        lastFailure = const ApiException('登录接口返回了无法识别的内容');
+      }
+    }
+    if (lastFailure is ApiException) throw lastFailure;
+    if (lastFailure is DioException) throw ApiException(_describe(lastFailure));
+    throw const ApiException('登录失败，请检查网络或切换数据源线路');
+  }
+
+  /// 获取当前凭证的个人资料（用于网页登录后校验 token 并补全用户名/昵称）。
+  Future<Map<String, dynamic>> memberInfo(String token) => _get('/api/v3/member/info', const {}, token);
+
+  /// 识别拷贝漫画 IP 风控固定文案（参考 `caolib/kira` `isIpBlockedLoginError`），
+  /// 避免用户把出口 IP 风控误当成密码错误。
+  static String _friendlyLoginError(String raw, int? statusCode) {
+    if (raw.isEmpty) return '登录失败（HTTP $statusCode）';
+    const ipBlockHints = [
+      '請到官網更新最新APP',
+      '請到官网更新最新APP',
+      '下載過破解版本',
+      '下载过破解版本',
+      '限制會自動解除',
+      '限制会自动解除',
+    ];
+    for (final hint in ipBlockHints) {
+      if (raw.contains(hint)) {
+        return '当前网络 IP 被源站暂时风控，请切换网络/代理，或改用「官网网页登录」';
+      }
+    }
+    return raw;
+  }
+
+  /// 源站书架（漫画），补齐 `free_type` / `ordering` / `_update`（参考 `caolib/kira`）。
+  Future<PageResult<RemoteComic>> collectedComics(String token, {int offset = 0, int limit = 50}) async => PageResult.parse(
+        await _get(
+          '/api/v3/member/collect/comics',
+          {
+            'free_type': 1,
+            'limit': limit,
+            'offset': offset,
+            'ordering': '-datetime_modifier',
+            '_update': true,
+          },
+          token,
+        ),
+        RemoteComic.fromJson,
+      );
 
   /// 源站浏览历史（漫画），最近的在前。
-  Future<PageResult<RemoteComic>> browsedComics(String token, {int offset = 0, int limit = 50}) async =>
-      PageResult.parse(await _get('/api/v3/member/browse/comics', {'limit': limit, 'offset': offset}, token), RemoteComic.fromJson);
+  Future<PageResult<RemoteComic>> browsedComics(String token, {int offset = 0, int limit = 50}) async => PageResult.parse(
+        await _get(
+          '/api/v3/member/browse/comics',
+          {
+            'free_type': 1,
+            'limit': limit,
+            'offset': offset,
+            '_update': true,
+          },
+          token,
+        ),
+        RemoteComic.fromJson,
+      );
+
+  /// 双向收藏同步：向源站加入或移出书架（参考 `caolib/kira` `MangaApi.toggleCollect`）。
+  Future<void> setCollect(String token, String comicUuid, {required bool collect}) async {
+    final selector = RouteSelector.instance;
+    final hosts = selector.candidates();
+    Object? lastFailure;
+    var authRejected = false;
+    for (final host in hosts) {
+      final sw = Stopwatch()..start();
+      try {
+        final res = await _dio.post<Object>(
+          '$host/api/v3/member/collect/comic',
+          data: {'comic_id': comicUuid, 'is_collect': collect ? 1 : 0},
+          options: Options(
+            contentType: Headers.formUrlEncodedContentType,
+            headers: {'authorization': 'Token $token'},
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        );
+        if (res.statusCode == 401) {
+          authRejected = true;
+          continue;
+        }
+        final body = res.data is String ? jsonDecode(res.data as String) : res.data;
+        if (body is Map && (body['code'] == 200 || res.statusCode == 200 && body['code'] == null)) {
+          selector.reportSuccess(host, sw.elapsedMilliseconds);
+          return;
+        }
+        if (body is Map && body['code'] == 401) {
+          authRejected = true;
+          continue;
+        }
+        final msg = body is Map ? '${body['message'] ?? body['detail'] ?? ''}'.trim() : '';
+        throw ApiException(msg.isEmpty ? '源站书架更新失败（HTTP ${res.statusCode}）' : msg);
+      } on ApiException {
+        rethrow;
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 401) {
+          authRejected = true;
+          continue;
+        }
+        selector.reportFailure(host);
+        lastFailure = e;
+      } on FormatException {
+        selector.reportFailure(host);
+        lastFailure = const ApiException('源站返回了无法识别的内容');
+      }
+    }
+    if (authRejected) throw const AuthExpired();
+    if (lastFailure is ApiException) throw lastFailure;
+    if (lastFailure is DioException) throw ApiException(_describe(lastFailure));
+    throw const ApiException('源站书架更新失败');
+  }
 
   /// 用最新列表接口测一次连通性，返回耗时。
   Future<Duration> ping() async {

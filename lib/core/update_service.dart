@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
@@ -105,18 +106,28 @@ class UpdateService {
   static final instance = UpdateService._();
 
   final _dio = Dio(BaseOptions(
-    connectTimeout: const Duration(seconds: 10),
-    receiveTimeout: const Duration(seconds: 15),
+    connectTimeout: const Duration(seconds: 6),
+    receiveTimeout: const Duration(seconds: 8),
     headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'kanjian-reader'},
-    // 404（还没有发布版本）和 403（限流）自己处理，不当作异常。
+    // 404（还没有发布版本）和 403/429（限流）自己处理，不当作异常。
     validateStatus: (s) => s != null && s < 500,
   ));
 
   String? _current;
+  bool _customAdapter = false;
 
   /// 测试里替换网络层。
   @visibleForTesting
-  set adapter(HttpClientAdapter a) => _dio.httpClientAdapter = a;
+  set adapter(HttpClientAdapter a) {
+    _customAdapter = true;
+    _dio.httpClientAdapter = a;
+  }
+
+  void resetHttpClient() {
+    if (_customAdapter) return;
+    _dio.httpClientAdapter.close(force: true);
+    _dio.httpClientAdapter = IOHttpClientAdapter();
+  }
 
   Future<String> currentVersion() async => _current ??= (await PackageInfo.fromPlatform()).version;
 
@@ -130,22 +141,29 @@ class UpdateService {
   Future<UpdateResult> check() async {
     final current = await currentVersion();
     final prefs = ReaderPrefs.instance;
+    final ext = _ios ? '.ipa' : '.apk';
     Object? lastError;
+    var rateLimited = false;
     var lastStatus = 0;
-    // 依次尝试：直连 → 镜像。任何一台拿到合法响应就停。
+
+    // 1) 依次尝试直连与各 API 镜像。
+    // 注意：403 / 429 通常是出口 IP 触发 GitHub 匿名限流（60次/小时），
+    // 不能直接退出——换下一个独立 IP 的镜像往往立即可用。只有 404 才是仓库无发布的明确回答。
     for (final base in AppConfig.githubApiMirrors) {
       try {
         final res = await _dio.get<Object>('$base${AppConfig.releasesApi}');
         lastStatus = res.statusCode ?? 0;
-        final body = res.data is String ? jsonDecode(res.data as String) : res.data;
-        // 镜像可能返回 200 但内容不是 Release（例如错误页），当作这台不可用。
+        final body = res.data is String ? _tryDecodeJson(res.data as String) : res.data;
         if (lastStatus == 200 && body is Map && body['tag_name'] != null) {
           prefs.lastUpdateCheck = DateTime.now().millisecondsSinceEpoch;
-          return resolve(lastStatus, body, current, ext: _ios ? '.ipa' : '.apk', requirePackage: _ios);
+          return resolve(lastStatus, body, current, ext: ext, requirePackage: _ios);
         }
-        // 404/403 是 GitHub 的明确回答，直接按它给结论，不再换镜像。
-        if (lastStatus == 404 || lastStatus == 403 || lastStatus == 429) {
-          return resolve(lastStatus, body, current, ext: _ios ? '.ipa' : '.apk', requirePackage: _ios);
+        if (lastStatus == 404 && base.isEmpty) {
+          return resolve(lastStatus, body, current, ext: ext, requirePackage: _ios);
+        }
+        if (lastStatus == 403 || lastStatus == 429 || lastStatus == 404) {
+          if (lastStatus == 403 || lastStatus == 429) rateLimited = true;
+          continue;
         }
         lastError = res.data;
       } on DioException catch (e) {
@@ -154,12 +172,83 @@ class UpdateService {
         lastError = e;
       }
     }
+
+    // 2) 零 REST API 限流兜底：访问 GitHub 网页版 `/releases/latest`（带 Accept: application/json）
+    // 及 `expanded_assets/<tag>`，不消耗每小时 60 次的匿名 API 配额。
+    final webFallback = await _checkViaWeb(current, ext: ext, requirePackage: _ios);
+    if (webFallback != null) {
+      prefs.lastUpdateCheck = DateTime.now().millisecondsSinceEpoch;
+      return webFallback;
+    }
+
+    if (rateLimited) {
+      return resolve(403, const {'message': 'API rate limit exceeded'}, current, ext: ext, requirePackage: _ios);
+    }
     final msg = switch (lastError) {
       DioException(type: DioExceptionType.connectionTimeout || DioExceptionType.receiveTimeout) => '连接 GitHub 超时，请检查网络或代理',
       DioException() => '无法连接 GitHub，请检查网络或代理',
       _ => '更新检测返回了无法识别的内容',
     };
     return UpdateResult(UpdateStatus.failed, current: current, message: msg);
+  }
+
+  static Object? _tryDecodeJson(String raw) {
+    try {
+      return jsonDecode(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 免 API 限流兜底：通过 GitHub 网页端 `/releases/latest`（Accept: application/json）
+  /// 取最新 tag，再查 `/releases/expanded_assets/<tag>` 解析安装包链接。
+  Future<UpdateResult?> _checkViaWeb(String current, {required String ext, required bool requirePackage}) async {
+    try {
+      final res = await _dio.get<Object>(
+        AppConfig.githubReleasesPage,
+        options: Options(headers: const {'Accept': 'application/json'}),
+      );
+      if (res.statusCode != 200) return null;
+      final body = res.data is String ? _tryDecodeJson(res.data as String) : res.data;
+      final tag = body is Map ? '${body['tag_name'] ?? ''}'.trim() : '';
+      if (tag.isEmpty || normalizeVersion(tag) == null) return null;
+
+      final assets = <Map<String, dynamic>>[];
+      try {
+        final expanded = await _dio.get<Object>(
+          '${AppConfig.githubPage}/releases/expanded_assets/$tag',
+          options: Options(headers: const {'Accept': 'text/html'}),
+        );
+        if (expanded.statusCode == 200 && expanded.data is String) {
+          final html = expanded.data as String;
+          final re = RegExp(r'href="([^"]*/releases/download/[^"]+)"');
+          for (final m in re.allMatches(html)) {
+            final href = m.group(1)!;
+            final name = Uri.decodeComponent(href.split('/').last.split('?').first);
+            final full = href.startsWith('http') ? href : 'https://github.com$href';
+            assets.add({'name': name, 'browser_download_url': full});
+          }
+        }
+      } catch (_) {
+        // 拿不到附件清单时仍可返回版本信息，点击下载会退回 Releases 页面。
+      }
+
+      return resolve(
+        200,
+        {
+          'tag_name': tag,
+          'name': tag,
+          'body': '',
+          'html_url': '${AppConfig.githubPage}/releases/tag/$tag',
+          'assets': assets,
+        },
+        current,
+        ext: ext,
+        requirePackage: requirePackage,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 根据 HTTP 状态和响应体得出结论（单独拿出来便于测试）。

@@ -50,8 +50,12 @@ class AppConfig {
     ),
   ];
 
-  /// 网页端主机：账号登录走这里（App 端登录需要额外的加密值，没有打通）。
+  /// 网页端登录主机（参考 `caolib/kira` `copyLoginHostOptions`）：`copy4000` 主用、`copy5000` 备用。
   static const webHost = 'https://www.copy4000.com';
+  static const copyWebHosts = <String>[
+    'https://www.copy4000.com',
+    'https://www.copy5000.com',
+  ];
 
   static const imageHeaders = <String, String>{'User-Agent': 'COPY/3.1.0'};
 
@@ -68,23 +72,23 @@ class AppConfig {
 
   static const releasesApi = 'https://api.github.com/repos/$githubRepo/releases/latest';
 
-  /// 更新检测与下载的镜像前缀，按实测顺序排列（2026-11-05 国内直连实测）：
-  /// - 直连 `api.github.com`：656ms，可用
-  /// - `gh-proxy.com`：1100ms，可用（接口和安装包都通）
-  /// - `ghproxy.net`：接口 403，但安装包能下，所以只放进下载兜底
-  ///
-  /// 其余测过的（`ghfast.top`、`hub.gitmirror.com`、`gh.llkk.cc`、`ghproxy.cc`、
-  /// `github.moeyy.xyz`）当时都超时或证书错误，不列进来免得拖慢检测。
+  /// 更新检测镜像前缀，按实测可用性排序：
+  /// - 直连 `api.github.com`（若遇 403/429 匿名限流或超时会自动切后续镜像）
+  /// - `gh-proxy.org` / `hk.gh-proxy.org`（实测 ~950ms 返回 200 JSON，独立出口 IP 可绕过直连限流）
+  /// - `gh-proxy.com`（备用）
   static const githubApiMirrors = <String>[
-    '', // 直连
+    '',
+    'https://gh-proxy.org/',
+    'https://hk.gh-proxy.org/',
     'https://gh-proxy.com/',
   ];
 
-  /// 只需要下载安装包、不需要读接口的镜像。
+  /// 安装包下载镜像前缀。
   static const githubDownloadMirrors = <String>[
     '',
+    'https://gh-proxy.org/',
+    'https://hk.gh-proxy.org/',
     'https://gh-proxy.com/',
-    'https://ghproxy.net/',
   ];
 
   /// 题材筛选（`/api/v3/comics?theme=`）。名称与 path_word 取自 `filter/book/tags`，漫画列表同样适用。

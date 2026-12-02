@@ -4,6 +4,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../core/account.dart';
 import '../core/api.dart';
 import '../core/models.dart';
 import '../core/shelf_sync.dart';
@@ -140,7 +141,9 @@ class _IosShelfPageState extends State<IosShelfPage> {
   }
 
   Future<void> _entryMenu(ShelfEntry e) async {
-    final syncRemove = wenkuAidOf(e.id) != null && WenkuService.instance.loggedIn;
+    final wenkuSync = wenkuAidOf(e.id) != null && WenkuService.instance.loggedIn;
+    final mangaSync = e.kind == ShelfKind.manga && AccountService.instance.loggedIn;
+    final syncRemove = wenkuSync || mangaSync;
     final options = [e.started ? '继续阅读' : '开始阅读', if (e.kind == ShelfKind.manga) '查看详情', syncRemove ? '移出书架（源站同步移出）' : '移出书架'];
     final i = await showIosChoices(context, title: e.name, options: options, destructiveIndex: options.length - 1);
     if (!mounted || i == null) return;
@@ -152,6 +155,12 @@ class _IosShelfPageState extends State<IosShelfPage> {
         await wenkuSetOnShelf(context, aid: aid, name: e.name, author: e.author, add: false);
       } else {
         _store.unfollow(e.id);
+        if (mangaSync) {
+          final err = await AccountService.instance.syncCollect(pathWord: e.id, comicUuid: e.comicUuid, collect: false);
+          if (mounted && err != null && err.isNotEmpty) {
+            showIosToast(context, '已移出本地书架（源站同步失败：$err）');
+          }
+        }
       }
     }
   }

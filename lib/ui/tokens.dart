@@ -79,34 +79,24 @@ class Dock {
 class ScrollEdge {
   ScrollEdge._();
 
-  /// 顶部带高：正好到状态栏下沿。
+  /// 顶部带高：状态栏覆盖区 + 18dp 渐弱尾段。
   ///
-  /// 不额外铺过渡段——大标题就在状态栏正下方，多出来的每一像素都是拿内容
-  /// 换的。带子内部由 [EdgeBlur] 自己从边缘渐到清楚。
-  static double topHeight(BuildContext context) => MediaQuery.paddingOf(context).top;
+  /// 配合 `falloff = 1.6`，静止时位于 `top + 13dp` 以下的大标题墨迹处 sigma < 0.5px
+  /// 保持 100% 锐利，内容滚入状态栏上下沿时则可见清晰的渐进高斯柔焦。
+  static double topHeight(BuildContext context) => MediaQuery.paddingOf(context).top + 18;
 
-  /// 底部带高：从**屏幕底边**一直铺到胶囊上沿再往上 12。
-  ///
-  /// 早先这个值只算了胶囊自身高度 + 20，带子在布局里又是抬到手势区之上
-  /// （`bottom: inset`）放的——两件事一叠加，手势区那一条（约 16dp）压根没有
-  /// 模糊也没有染色，滚动内容滚到那里就直接露在系统栏下面，看起来像底栏
-  /// 下面空了一截。
-  ///
-  /// 现在带子的下沿锚在屏幕底边，高度把「手势区 + 胶囊间距 + 胶囊 + 上探」
-  /// 全算进来，底栏外沿和系统手势区是同一层过渡。
-  static double bottomHeight(BuildContext context) => Dock.bottom(context) + Dock.height + Space.x3;
+  /// 底部带高：从屏幕底边铺到胶囊上沿再往上 24dp 渐弱尾段。
+  static double bottomHeight(BuildContext context) => Dock.bottom(context) + Dock.height + Space.x6;
 
-  /// 顶部模糊强度。状态栏那一条是唯一的过渡，要浓。
-  static const topSigma = 12.0;
+  /// 顶部模糊强度。
+  static const topSigma = 20.0;
 
-  /// 底部模糊强度。比顶部小得多——它只是让胶囊「浮起来」的一层薄雾，
-  /// 不是一条横贯屏幕的遮罩。数值偏小是刻意的：太大就会把胶囊上方的
-  /// 内容糊成一片，读起来像卡顿。
-  static const bottomSigma = 6.0;
+  /// 底部模糊强度：sigma 足够在渐弱段仍保持可见柔焦（过小会被 shader < 0.5px 裁掉）。
+  static const bottomSigma = 18.0;
 
-  /// 顶部底色浓度。
-  static const topTint = .45;
+  /// 顶部底色浓度（压低纯底色，让渐进模糊而非纯白/黑渐变承担过渡）。
+  static const topTint = .38;
 
-  /// 底部底色浓度。比顶部淡，理由同上。
-  static const bottomTint = .28;
+  /// 底部底色浓度。
+  static const bottomTint = .30;
 }

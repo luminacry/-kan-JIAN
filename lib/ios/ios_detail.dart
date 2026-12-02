@@ -1,9 +1,12 @@
 import 'dart:ui' show ImageFilter;
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../core/account.dart';
 import '../core/api.dart';
 import '../core/chapter_browser.dart';
+import '../core/config.dart';
 import '../core/models.dart';
 import '../core/store.dart';
 import '../ui/edge_blur.dart';
@@ -11,7 +14,7 @@ import '../ui/format.dart' show formatPopular;
 import '../ui/icons.dart';
 import '../ui/motion.dart';
 import '../ui/tokens.dart' show ScrollEdge;
-import '../ui/widgets.dart' show CoverImage, coverHeightFor, coverHeroTag, revealChapterRow;
+import '../ui/widgets.dart' show CoverImage, SampleCover, coverHeightFor, coverHeroTag, kSampleCoverPrefix, revealChapterRow;
 import 'ios_app.dart';
 import 'ios_discover.dart' show IosNetworkError;
 import 'ios_theme.dart';
@@ -37,6 +40,7 @@ class _IosDetailPageState extends State<IosDetailPage> {
   bool _briefOpen = false;
   bool _pendingLocate = false;
   bool _showBarTitle = false;
+  double _barProgress = 0;
 
   String get _pw => widget.comic.pathWord;
   ComicBrief get _comic => _detail?.comic ?? widget.comic;
@@ -61,8 +65,16 @@ class _IosDetailPageState extends State<IosDetailPage> {
   }
 
   void _onScroll() {
-    final show = _scroll.hasClients && _scroll.offset > 210;
-    if (show != _showBarTitle && mounted) setState(() => _showBarTitle = show);
+    if (!_scroll.hasClients) return;
+    final offset = _scroll.offset;
+    final show = offset > 200;
+    final progress = ((offset - 24) / 180).clamp(0.0, 1.0);
+    if (mounted && (show != _showBarTitle || (progress - _barProgress).abs() > .03 || (progress == 0 && _barProgress != 0) || (progress == 1 && _barProgress != 1))) {
+      setState(() {
+        _showBarTitle = show;
+        _barProgress = progress;
+      });
+    }
   }
 
   void _refresh() {
@@ -96,15 +108,25 @@ class _IosDetailPageState extends State<IosDetailPage> {
     }
   }
 
-  void _toggleFollow() {
+  Future<void> _toggleFollow() async {
     final d = _detail;
     if (d == null) return;
-    if (_store.isFollowed(_pw)) {
-      _store.unfollow(_pw);
-      showIosToast(context, '已取消追更');
-    } else {
+    final adding = !_store.isFollowed(_pw);
+    if (adding) {
       _store.follow(d);
-      showIosToast(context, '已追更，有新话会提醒');
+    } else {
+      _store.unfollow(_pw);
+    }
+    if (!AccountService.instance.loggedIn) {
+      showIosToast(context, adding ? '已追更，有新话会提醒' : '已取消追更');
+      return;
+    }
+    final err = await AccountService.instance.syncCollect(pathWord: _pw, comicUuid: d.comic.uuid, collect: adding);
+    if (!mounted) return;
+    if (err == null || err.isEmpty) {
+      showIosToast(context, adding ? '已追更并同步至源站' : '已取消追更并同步至源站');
+    } else {
+      showIosToast(context, adding ? '已追更（源站同步失败：$err）' : '已取消追更（源站同步失败：$err）');
     }
   }
 
@@ -179,24 +201,18 @@ class _IosDetailPageState extends State<IosDetailPage> {
             ],
           ),
         ),
-        // 首屏顶栏透明无标题，滚过封面后才平滑切入毛玻璃书名顶栏，避免压在简介上浑浊。
+        // 顶部渐进式模糊：不要套在 AnimatedOpacity 里（OpacityLayer 会打断 Impeller 的
+        // BackdropFilter 采样），而是随滚动进度直接平滑增大带高与 sigma，且保持通透 tint。
         Positioned(
           left: 0,
           right: 0,
           top: 0,
-          child: IgnorePointer(
-            child: AnimatedOpacity(
-              opacity: _showBarTitle ? 1 : 0,
-              duration: Motion.of(context, 180),
-              curve: Motion.ease,
-              child: EdgeBlur(
-                height: top + 58,
-                sigma: ScrollEdge.topSigma,
-                tint: IosColors.bg,
-                tintAlpha: .86,
-                reduce: GlassScope.reduced(context),
-              ),
-            ),
+          child: EdgeBlur(
+            height: top + 24 + 48 * _barProgress,
+            sigma: 12 + 10 * _barProgress,
+            tint: IosColors.bg,
+            tintAlpha: .12 + .42 * _barProgress,
+            reduce: GlassScope.reduced(context),
           ),
         ),
         Positioned(
@@ -236,7 +252,7 @@ class _IosDetailPageState extends State<IosDetailPage> {
             sigma: ScrollEdge.bottomSigma,
             side: EdgeBlurSide.bottom,
             tint: IosColors.bg,
-            tintAlpha: .68,
+            tintAlpha: ScrollEdge.bottomTint,
             reduce: GlassScope.reduced(context),
           ),
         ),
@@ -607,6 +623,10 @@ class _IosDetailPageState extends State<IosDetailPage> {
 }
 
 /// 真实封面全出血柔焦氛围层：向上覆盖状态栏后方，向下平滑羽化融进页面底色。
+///
+/// iOS Impeller (Metal) 下必须显式给 `ImageFilter.blur` 指定 `TileMode.clamp`
+/// （默认 `TileMode.decal` 在大 sigma 下会把边界外透明像素大面积卷入导致发白），
+/// 同时不能在 `ImageFiltered` 内再叠一层低透明度 `Opacity` + 高浓度底色罩。
 class _CoverBackdrop extends StatelessWidget {
   const _CoverBackdrop({required this.url, required this.title});
 
@@ -629,6 +649,21 @@ class _CoverBackdrop extends StatelessWidget {
         ),
       );
     }
+
+    final Widget raw = url.startsWith(kSampleCoverPrefix)
+        ? SampleCover(title: url.substring(kSampleCoverPrefix.length))
+        : CachedNetworkImage(
+            imageUrl: url,
+            httpHeaders: AppConfig.imageHeaders,
+            fit: BoxFit.cover,
+            width: double.infinity,
+            height: double.infinity,
+            memCacheWidth: 240,
+            fadeInDuration: const Duration(milliseconds: 200),
+            placeholder: (_, _) => ColoredBox(color: IosColors.faint),
+            errorWidget: (_, _, _) => ColoredBox(color: IosColors.faint),
+          );
+
     return ClipRect(
       child: Stack(
         fit: StackFit.expand,
@@ -636,11 +671,8 @@ class _CoverBackdrop extends StatelessWidget {
           Transform.scale(
             scale: 1.18,
             child: ImageFiltered(
-              imageFilter: ImageFilter.blur(sigmaX: 42, sigmaY: 42),
-              child: Opacity(
-                opacity: dark ? .52 : .68,
-                child: CoverImage(url: url, title: title, width: 320, height: 420, radius: 0, spineMask: false),
-              ),
+              imageFilter: ImageFilter.blur(sigmaX: 26, sigmaY: 26, tileMode: TileMode.clamp),
+              child: raw,
             ),
           ),
           DecoratedBox(
@@ -648,11 +680,11 @@ class _CoverBackdrop extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                stops: const [0, .44, .78, 1],
+                stops: const [0, .42, .76, 1],
                 colors: [
-                  bg.withValues(alpha: dark ? .20 : .26),
-                  bg.withValues(alpha: dark ? .42 : .38),
-                  bg.withValues(alpha: dark ? .88 : .86),
+                  bg.withValues(alpha: dark ? .20 : .14),
+                  bg.withValues(alpha: dark ? .38 : .32),
+                  bg.withValues(alpha: dark ? .86 : .84),
                   bg,
                 ],
               ),
