@@ -71,29 +71,27 @@ class NovelBody extends StatefulWidget {
 
 class NovelBodyState extends State<NovelBody> {
   PageController? _pager;
-  final _scroll = ScrollController();
+  final _scroll = ScrollController(keepScrollOffset: false);
   List<NovelPage> _pages = const [];
   Size _size = Size.zero;
   int _index = 0;
-  double _scrollProgress = 0;
+  late double _scrollProgress = widget.initialProgress;
   double _lastScale = 1;
 
   int get page => _pages.isEmpty ? 1 : _index + 1;
   int get pages => _pages.isEmpty ? 1 : _pages.length;
 
   @override
-  void initState() {
-    super.initState();
-    _scroll.addListener(_onScroll);
-  }
-
-  @override
   void didUpdateWidget(covariant NovelBody oldWidget) {
     super.didUpdateWidget(oldWidget);
     // 只在「换了一章」或改排版时才重排；父组件每次 setState 都会给一个新列表，
     // 按列表身份比较会导致翻页时反复重算，页码永远回不到第一页之后。
-    if (oldWidget.contentId != widget.contentId || oldWidget.style != widget.style || oldWidget.paged != widget.paged) {
-      _index = 0;
+    final reset = oldWidget.contentId != widget.contentId || oldWidget.paged != widget.paged;
+    if (reset) {
+      _pages = const [];
+      _scrollProgress = widget.initialProgress;
+    }
+    if (reset || oldWidget.style != widget.style || oldWidget.padding != widget.padding) {
       _rebuild();
     }
   }
@@ -105,20 +103,21 @@ class NovelBodyState extends State<NovelBody> {
     super.dispose();
   }
 
-  void _onScroll() {
-    if (!_scroll.hasClients) return;
-    final max = _scroll.position.maxScrollExtent;
-    final v = max <= 0 ? 1.0 : (_scroll.offset / max).clamp(0.0, 1.0);
-    if ((v - _scrollProgress).abs() > .005) {
-      setState(() => _scrollProgress = v);
-      widget.onProgress?.call(page, pages, v);
-    }
+  void _syncScroll() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.paged || !_scroll.hasClients) return;
+      final position = _scroll.position;
+      final target = position.maxScrollExtent * _scrollProgress.clamp(0.0, 1.0);
+      if (position.pixels != target) position.jumpTo(target);
+      widget.onProgress?.call(1, 1, _scrollProgress);
+    });
   }
 
   /// 按当前尺寸与排版重新分页；旧页还在时按已读字数找回位置。
   void _rebuild() {
     if (!widget.paged) {
       _pages = const [];
+      _syncScroll();
       return;
     }
     final width = _size.width - widget.padding.horizontal;
@@ -150,7 +149,7 @@ class NovelBodyState extends State<NovelBody> {
   void _syncPager() {
     if (!widget.paged) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || !widget.paged) return;
       if (_pager?.hasClients ?? false) {
         _pager!.jumpToPage(_index);
       }
@@ -235,8 +234,13 @@ class NovelBodyState extends State<NovelBody> {
       );
 
   Widget _scrolled() => NotificationListener<ScrollEndNotification>(
-        onNotification: (_) {
-          widget.onProgress?.call(page, pages, _scrollProgress);
+        onNotification: (notification) {
+          final metrics = notification.metrics;
+          if (notification.depth != 0 || metrics.maxScrollExtent <= 0) return false;
+          final progress = (metrics.pixels / metrics.maxScrollExtent).clamp(0.0, 1.0);
+          if ((progress - _scrollProgress).abs() < 1e-6) return false;
+          _scrollProgress = progress;
+          widget.onProgress?.call(1, 1, progress);
           return false;
         },
         child: ListView(

@@ -8,12 +8,14 @@ import 'package:pastemangax/core/reader_metrics.dart';
 import 'package:pastemangax/core/shelf_sync.dart';
 import 'package:pastemangax/core/store.dart';
 import 'package:pastemangax/core/update_service.dart';
+import 'package:pastemangax/data/sample_novel.dart';
 import 'package:pastemangax/ios/ios_account.dart';
 import 'package:pastemangax/ios/ios_app.dart';
 import 'package:pastemangax/ios/ios_mine.dart';
 import 'package:pastemangax/ios/ios_novel.dart';
 import 'package:pastemangax/ios/ios_shelf.dart';
 import 'package:pastemangax/ios/ios_theme.dart';
+import 'package:pastemangax/ui/novel_body.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 两端用同一套界面，每个用例在 iOS 和 Android 上各跑一遍。
@@ -322,6 +324,68 @@ void main() {
     await tester.tap(find.text('浅色'));
     await tester.pumpAndSettle();
     expect(IosColors.isDark, isFalse);
+  });
+
+  ScrollPosition novelPosition(WidgetTester tester) => tester.widget<ListView>(
+    find.descendant(of: find.byType(NovelBody), matching: find.byType(ListView)),
+  ).controller!.position;
+
+  uiTest('小说：滚动停下保存进度，连续滚动不重建整章', (tester) async {
+    ReaderPrefs.instance.novelPaged = false;
+    await pump(tester, const IosNovelPage());
+    final position = novelPosition(tester);
+    expect(position.maxScrollExtent, greaterThan(0));
+    final paragraph = find.text(SampleNovel.chapters.first.paragraphs.first);
+    final original = tester.widget<Text>(paragraph);
+    final gesture = await tester.startGesture(tester.getCenter(find.byType(NovelBody)));
+    await gesture.moveBy(const Offset(0, -50));
+    await tester.pump(const Duration(milliseconds: 100));
+    await gesture.moveBy(const Offset(0, -80));
+    await tester.pump(const Duration(milliseconds: 100));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    final ratio = position.pixels / position.maxScrollExtent;
+    expect(ratio, inExclusiveRange(0, 1));
+    expect(LibraryStore.instance.entry(SampleNovel.id)?.progress, closeTo(ratio, .001));
+    expect(tester.widget<Text>(paragraph), same(original));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await initStores();
+    expect(LibraryStore.instance.entry(SampleNovel.id)?.progress, closeTo(ratio, .001));
+  });
+
+  uiTest('小说：滚动模式恢复上次位置，换章归零', (tester) async {
+    ReaderPrefs.instance.novelPaged = false;
+    LibraryStore.instance.put(SampleNovel.createEntry()
+      ..chapterUuid = 'c0'
+      ..progress = .65);
+    await pump(tester, const IosNovelPage());
+    await tester.pumpAndSettle();
+    final position = novelPosition(tester);
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(position.pixels, closeTo(position.maxScrollExtent * .65, 1));
+    await tester.scrollUntilVisible(find.textContaining('下一章 · '), 250, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('下一章 · '));
+    await tester.pumpAndSettle();
+    expect(LibraryStore.instance.entry(SampleNovel.id)?.chapterUuid, 'c1');
+    expect(novelPosition(tester).pixels, 0);
+  });
+
+  uiTest('小说：切回分页再调整字号，续读位置不跳回开头', (tester) async {
+    final prefs = ReaderPrefs.instance;
+    prefs.novelPaged = false;
+    await pump(tester, const IosNovelPage());
+    await tester.pumpAndSettle();
+    final position = novelPosition(tester);
+    position.jumpTo(position.maxScrollExtent * .8);
+    await tester.pumpAndSettle();
+    prefs.novelPaged = true;
+    await tester.pumpAndSettle();
+    final controller = tester.widget<PageView>(find.byType(PageView)).controller!;
+    expect(controller.page, greaterThan(0));
+    prefs.fontSize += 2;
+    await tester.pumpAndSettle();
+    expect(controller.page, greaterThan(0));
   });
 
   uiTest('小说：阅读外观 → 字体与排版', (tester) async {

@@ -103,13 +103,14 @@ class _IosWenkuNovelPageState extends State<IosWenkuNovelPage> {
     final ch = c.chapters[index];
     setState(() {
       _index = index;
+      _content = null;
       _loading = true;
       _error = null;
       _needLogin = false;
     });
     try {
       final content = await ReaderMetric.novel.track(() => _svc.content(aid: c.aid, cls: c.cls, cid: ch.cid));
-      if (!mounted) return;
+      if (!mounted || _index != index) return;
       final e = _store.entry(wenkuIdOf(c.aid));
       setState(() {
         _content = content;
@@ -121,14 +122,14 @@ class _IosWenkuNovelPageState extends State<IosWenkuNovelPage> {
       });
       _saveProgress(restore: restore);
     } on WenkuNeedLogin catch (e) {
-      if (!mounted) return;
+      if (!mounted || _index != index) return;
       setState(() {
         _loading = false;
         _needLogin = true;
         _error = e.message;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || _index != index) return;
       setState(() {
         _loading = false;
         _error = e.message;
@@ -410,7 +411,12 @@ class _IosWenkuNovelPageState extends State<IosWenkuNovelPage> {
       padding: EdgeInsets.fromLTRB(28, top + 70, 28, bottom + 96),
       initialProgress: _progress,
       onProgress: (p, n, v) {
-        if (p == _page && n == _pages) return;
+        if (p == _page && n == _pages) {
+          if (_progress == v) return;
+          _progress = v;
+          _saveProgress();
+          return;
+        }
         setState(() {
           _page = p;
           _pages = n;

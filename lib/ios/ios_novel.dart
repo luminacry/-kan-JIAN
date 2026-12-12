@@ -150,7 +150,12 @@ class _IosNovelPageState extends State<IosNovelPage> {
                   padding: EdgeInsets.fromLTRB(28, top + 70, 28, bottom + 96),
                   initialProgress: _progress,
                   onProgress: (p, n, v) {
-                    if (p == _page && n == _pages) return;
+                    if (p == _page && n == _pages) {
+                      if (_progress == v) return;
+                      _progress = v;
+                      _save();
+                      return;
+                    }
                     setState(() {
                       _page = p;
                       _pages = n;
