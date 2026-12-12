@@ -43,13 +43,6 @@ class _IosReaderPageState extends State<IosReaderPage> {
   /// 打开设置 / 目录底部面板时，让阅读画布轻微退缩并收起底部悬浮条，形成因果景深。
   bool _sheetOpen = false;
 
-  /// 页面亮度单独走通知器。
-  ///
-  /// 亮度是拖动中每帧都在变的值，如果它和别的设置一样走 `setState`，
-  /// 拖一下滑块整个阅读区（含所有图片页）就重建几十次——这就是
-  /// 「亮度滑一下很卡」。现在只有压暗那一层 `ColoredBox` 跟着重建。
-  final _brightness = ValueNotifier<double>(1);
-
   /// 阅读区缓存的控件实例。
   ///
   /// `_readerBody()` 每次调用都会新建一个 `ReaderView`。只改亮度或预加载页数时
@@ -78,6 +71,9 @@ class _IosReaderPageState extends State<IosReaderPage> {
   late final ReaderController _ctl = ReaderController(pathWord: widget.comic.pathWord, group: widget.group)
     ..addListener(_onEngine);
 
+  /// 上一次已触发 precache 的话 + 页窗口，避免重复发起相同的 precacheImage 调用。
+  ({List<ReaderPage> pages, int page, int count, bool saver, int? width})? _lastPrecache;
+
   /// 首次进入时的手势提示：看到第一张图后弹一次，3 秒自动淡出。
   bool _tip = false;
   Timer? _tipTimer;
@@ -89,9 +85,6 @@ class _IosReaderPageState extends State<IosReaderPage> {
   /// 「图片适配」设置。实际用哪一档还要过一遍 [PageFit.resolve]（auto 会跟着阅读方式走）。
   PageFit get _fit => PageFit.fromValue(_prefs.mangaFit);
 
-  /// 当前话的页（已应用省流画质）。
-  List<String> get _images => [for (final p in _ctl.current?.pages ?? const <ReaderPage>[]) imageUrlFor(p.url, saver: _saver)];
-
   /// 底部面板和进度用的当前页下标。
   int get _page => _ctl.pageIndex;
 
@@ -99,13 +92,12 @@ class _IosReaderPageState extends State<IosReaderPage> {
   void initState() {
     super.initState();
     _prefs.addListener(_onPrefs);
+    _ctl.pageNotifier.addListener(_onPageChanged);
     _lastMode = _prefs.mangaMode;
     _lastSaver = _prefs.mangaSaver;
     _lastArea = _prefs.mangaArea;
     _lastFit = _prefs.mangaFit;
-    _brightness.value = _prefs.mangaBrightness;
     SystemChrome.setSystemUIOverlayStyle(pageChrome);
-    _ctl.open(widget.chapterUuid, page: widget.initialPage);
     // 第一次进阅读器：图片出来后再弹分区提示，3 秒自动收起，点一下也能关。
     if (!_prefs.mangaTipSeen && _prefs.mangaArea != 0) {
       _tipTimer = Timer(const Duration(milliseconds: 700), () {
@@ -132,20 +124,33 @@ class _IosReaderPageState extends State<IosReaderPage> {
     final p = MediaQuery.paddingOf(context);
     if (p.top > 0) _insetTop = p.top;
     if (p.bottom > 0) _insetBottom = p.bottom;
+    if (_ctl.current == null) {
+      _ctl.open(widget.chapterUuid, page: widget.initialPage);
+    } else {
+      _precache();
+    }
   }
 
   @override
   void dispose() {
     _tipTimer?.cancel();
     _prefs.removeListener(_onPrefs);
-    // 退出阅读器时把去抖中的偏好立刻写掉，避免 320ms 内退出丢设置。
+    // 退出阅读器时把去抖中的偏好与阅读进度立刻写掉，避免快速退出丢设置或进度。
     _prefs.flush();
-    _brightness.dispose();
+    LibraryStore.instance.flush();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setSystemUIOverlayStyle(pageChrome);
+    _ctl.pageNotifier.removeListener(_onPageChanged);
     _ctl.removeListener(_onEngine);
     _ctl.dispose();
     super.dispose();
+  }
+
+  /// 页码变化时只保存进度和预取相邻页，**不重建整个阅读器与 `ReaderView`**。
+  void _onPageChanged() {
+    if (!mounted) return;
+    _save();
+    _precache();
   }
 
   /// 偏好变化时判断要不要重建整页。
@@ -154,7 +159,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
   /// 亮度和预加载页数改完立刻返回，阅读区一个像素都不动。
   void _onPrefs() {
     if (!mounted) return;
-    _brightness.value = _prefs.mangaBrightness;
+    _precache();
     final structural = _prefs.mangaMode != _lastMode ||
         _prefs.mangaSaver != _lastSaver ||
         _prefs.mangaArea != _lastArea ||
@@ -173,7 +178,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
     _body = null;
     setState(() {});
     _save();
-    _precache(_page);
+    _precache();
   }
 
   void _save() {
@@ -199,15 +204,37 @@ class _IosReaderPageState extends State<IosReaderPage> {
     if (page >= pages.length - 1) store.markRead(widget.comic.pathWord, c.chapter.uuid);
   }
 
-  /// 预取当前页前后各 `mangaPrefetch` 页。反向阅读时「前面」是往回的页，
-  /// 所以两个方向都补，代价只是多几张图。
-  void _precache(int from) {
-    final images = _images;
-    final n = _prefs.mangaPrefetch;
-    for (var i = from - n; i <= from + n; i++) {
-      if (i < 0 || i >= images.length || i == from) continue;
-      precacheImage(CachedNetworkImageProvider(images[i], headers: AppConfig.imageHeaders), context).ignore();
+  /// 预取当前页前后各 `mangaPrefetch` 页。
+  /// 使用与 [_imagePage] 完全一致的 `memCacheWidth` 键，确保预取缓存能直接命中展示组件、不重复解码两份位图。
+  void _precache() {
+    final chapter = _ctl.current;
+    final pages = chapter?.pages;
+    if (chapter == null || chapter.locked || pages == null || pages.isEmpty) return;
+
+    final page = _page.clamp(0, pages.length - 1);
+    final count = _prefs.mangaPrefetch;
+    final window = (pages: pages, page: page, count: count, saver: _saver, width: _memCacheWidthFor(context));
+    if (_lastPrecache == window) return;
+    _lastPrecache = window;
+
+    for (var index = page - count; index <= page + count; index++) {
+      if (index < 0 || index >= pages.length || index == page) continue;
+      final url = imageUrlFor(pages[index].url, saver: window.saver);
+      final provider = CachedNetworkImageProvider(url, headers: AppConfig.imageHeaders);
+      final target = ResizeImage.resizeIfNeeded(window.width, null, provider);
+      precacheImage(target, context).ignore();
     }
+  }
+
+  int? _memCacheWidthFor(BuildContext context) {
+    final applies = _fit.resolve(mode: _mode);
+    if (applies == PageFit.original) return null;
+    final size = MediaQuery.sizeOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    // 条漫宽度通常适配屏幕宽度；横向整页缩放允许最高约 1.5x 屏宽以兼顾放大清晰度，仍大幅小于原图体积。
+    final factor = applies == PageFit.width ? 1.25 : 1.5;
+    final px = (size.width * dpr * factor).round();
+    return px > 0 ? px : null;
   }
 
   /// 显示 / 隐藏阅读控件，并同步系统栏。
@@ -287,12 +314,12 @@ class _IosReaderPageState extends State<IosReaderPage> {
           Positioned.fill(
             child: IgnorePointer(
               child: ValueListenableBuilder<double>(
-                valueListenable: _brightness,
+                valueListenable: _prefs.mangaBrightnessNotifier,
                 builder: (context, b, _) => ColoredBox(color: Colors.black.withValues(alpha: (1 - b) * .75)),
               ),
             ),
           ),
-          // 顶部悬浮玻璃三件套（返回圆钮 + 居中标题/页码胶囊）
+          // 顶部悬浮玻璃三件套（返回圆钮 + 居中标题/页码胶囊），仅页码变化时局部更新。
           Positioned(
             top: 0,
             left: 0,
@@ -300,12 +327,15 @@ class _IosReaderPageState extends State<IosReaderPage> {
             child: ChromeReveal(
               visible: _chrome,
               dy: -12,
-              child: ReaderTopBar(
-                mangaTitle: widget.comic.name,
-                chapterTitle: c?.name ?? '',
-                pageLabel: n > 0 ? '${_page + 1} / $n' : '',
-                onBack: () => Navigator.pop(context),
-                topInset: top,
+              child: ValueListenableBuilder<int>(
+                valueListenable: _ctl.pageNotifier,
+                builder: (context, page, _) => ReaderTopBar(
+                  mangaTitle: widget.comic.name,
+                  chapterTitle: c?.name ?? '',
+                  pageLabel: n > 0 ? '${page + 1} / $n' : '',
+                  onBack: () => Navigator.pop(context),
+                  topInset: top,
+                ),
               ),
             ),
           ),
@@ -317,15 +347,18 @@ class _IosReaderPageState extends State<IosReaderPage> {
             child: ChromeReveal(
               visible: _chrome && !_sheetOpen,
               dy: 14,
-              child: ReaderControlBar(
-                onSettings: _showSettings,
-                onCatalog: c == null ? () {} : () => _showCatalog(c),
-                onPrevChapter: c?.chapter.prev == null ? null : () => _openChapter(c!.chapter.prev),
-                onNextChapter: c?.chapter.next == null ? null : () => _openChapter(c!.chapter.next),
-                currentPage: n == 0 ? 0 : _page + 1,
-                totalPages: n,
-                onPageChange: (i) => _ctl.jumpTo(i),
-                bottomInset: bottom,
+              child: ValueListenableBuilder<int>(
+                valueListenable: _ctl.pageNotifier,
+                builder: (context, page, _) => ReaderControlBar(
+                  onSettings: _showSettings,
+                  onCatalog: c == null ? () {} : () => _showCatalog(c),
+                  onPrevChapter: c?.chapter.prev == null ? null : () => _openChapter(c!.chapter.prev),
+                  onNextChapter: c?.chapter.next == null ? null : () => _openChapter(c!.chapter.next),
+                  currentPage: n == 0 ? 0 : page + 1,
+                  totalPages: n,
+                  onPageChange: (i) => _ctl.jumpTo(i),
+                  bottomInset: bottom,
+                ),
               ),
             ),
           ),
@@ -337,9 +370,12 @@ class _IosReaderPageState extends State<IosReaderPage> {
               bottom: bottom + 18,
               child: IgnorePointer(
                 child: Center(
-                  child: Text(
-                    '${_page + 1} / $n',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 1, color: ReaderPalette.muted, fontFeatures: [FontFeature.tabularFigures()]),
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _ctl.pageNotifier,
+                    builder: (context, page, _) => Text(
+                      '${page + 1} / $n',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 1, color: ReaderPalette.muted, fontFeatures: [FontFeature.tabularFigures()]),
+                    ),
                   ),
                 ),
               ),
@@ -421,12 +457,15 @@ class _IosReaderPageState extends State<IosReaderPage> {
     final fillsWidth = applies == PageFit.width;
     final placeholderHeight = fillsWidth ? width * 1.4 : null;
 
+    final memCacheWidth = _memCacheWidthFor(context);
+
     Widget image = CachedNetworkImage(
       key: ValueKey('$url#$_retry#${applies.name}'),
       imageUrl: url,
       httpHeaders: AppConfig.imageHeaders,
       fit: applies.boxFit,
       width: applies == PageFit.original ? null : (fillsWidth ? width : null),
+      memCacheWidth: memCacheWidth,
       fadeInDuration: const Duration(milliseconds: 120),
       progressIndicatorBuilder: (context, _, p) => SizedBox(
         height: placeholderHeight,
@@ -581,7 +620,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
           group: c.chapter.groupPathWord.isEmpty ? widget.group : c.chapter.groupPathWord,
           current: c.chapter,
           page: _page,
-          pageCount: _images.length,
+          pageCount: c.pages?.length ?? 0,
           onPick: (uuid) {
             Navigator.pop(sheet);
             _ctl.open(uuid);

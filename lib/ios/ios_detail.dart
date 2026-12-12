@@ -39,8 +39,8 @@ class _IosDetailPageState extends State<IosDetailPage> {
   String? _error;
   bool _briefOpen = false;
   bool _pendingLocate = false;
-  bool _showBarTitle = false;
-  double _barProgress = 0;
+  final _showBarTitle = ValueNotifier<bool>(false);
+  final _barProgress = ValueNotifier<double>(0);
 
   String get _pw => widget.comic.pathWord;
   ComicBrief get _comic => _detail?.comic ?? widget.comic;
@@ -58,6 +58,8 @@ class _IosDetailPageState extends State<IosDetailPage> {
   void dispose() {
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
+    _showBarTitle.dispose();
+    _barProgress.dispose();
     _store.removeListener(_refresh);
     _browser.removeListener(_onBrowser);
     _browser.dispose();
@@ -69,11 +71,10 @@ class _IosDetailPageState extends State<IosDetailPage> {
     final offset = _scroll.offset;
     final show = offset > 200;
     final progress = ((offset - 24) / 180).clamp(0.0, 1.0);
-    if (mounted && (show != _showBarTitle || (progress - _barProgress).abs() > .03 || (progress == 0 && _barProgress != 0) || (progress == 1 && _barProgress != 1))) {
-      setState(() {
-        _showBarTitle = show;
-        _barProgress = progress;
-      });
+    if (_showBarTitle.value != show) _showBarTitle.value = show;
+    final prev = _barProgress.value;
+    if ((progress - prev).abs() > .03 || (progress == 0 && prev != 0) || (progress == 1 && prev != 1)) {
+      _barProgress.value = progress;
     }
   }
 
@@ -207,12 +208,15 @@ class _IosDetailPageState extends State<IosDetailPage> {
           left: 0,
           right: 0,
           top: 0,
-          child: EdgeBlur(
-            height: top + 24 + 48 * _barProgress,
-            sigma: 12 + 10 * _barProgress,
-            tint: IosColors.bg,
-            tintAlpha: .12 + .42 * _barProgress,
-            reduce: GlassScope.reduced(context),
+          child: ValueListenableBuilder<double>(
+            valueListenable: _barProgress,
+            builder: (context, progress, _) => EdgeBlur(
+              height: top + 24 + 48 * progress,
+              sigma: 12 + 10 * progress,
+              tint: IosColors.bg,
+              tintAlpha: .12 + .42 * progress,
+              reduce: GlassScope.reduced(context),
+            ),
           ),
         ),
         Positioned(
@@ -223,18 +227,21 @@ class _IosDetailPageState extends State<IosDetailPage> {
             GlassButton(icon: 'chevronLeft', label: '返回', onTap: () => Navigator.pop(context)),
             Expanded(
               child: IgnorePointer(
-                child: AnimatedOpacity(
-                  opacity: _showBarTitle ? 1 : 0,
-                  duration: Motion.of(context, 180),
-                  curve: Motion.ease,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Text(
-                      _comic.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: IosColors.ink),
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _showBarTitle,
+                  builder: (context, show, _) => AnimatedOpacity(
+                    opacity: show ? 1 : 0,
+                    duration: Motion.of(context, 180),
+                    curve: Motion.ease,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Text(
+                        _comic.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: IosColors.ink),
+                      ),
                     ),
                   ),
                 ),
@@ -256,7 +263,11 @@ class _IosDetailPageState extends State<IosDetailPage> {
             reduce: GlassScope.reduced(context),
           ),
         ),
-        if (d != null && _showBarTitle) _resumeBar(entry, d.isLock),
+        if (d != null)
+          ValueListenableBuilder<bool>(
+            valueListenable: _showBarTitle,
+            builder: (context, show, _) => show ? _resumeBar(entry, d.isLock) : const SizedBox.shrink(),
+          ),
       ]),
     );
   }

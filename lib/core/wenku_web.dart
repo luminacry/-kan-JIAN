@@ -21,9 +21,20 @@ class WenkuWebFetcher implements WenkuWeb {
   WebViewController? _c;
   Completer<String>? _pending;
   Future<void> _queue = Future.value();
+  Timer? _idleTimer;
 
-  /// 有请求时才把 WebView 挂进界面树（1×1，不可见、不可点）。
+  /// 有请求时才把 WebView 挂进界面树（1×1，不可见、不可点）；
+  /// 空闲超过 45 秒自动卸载，避免约 100MB+ 的 WebView 原生渲染进程长期常驻内存。
   final active = ValueNotifier(false);
+
+  void _touchIdle() {
+    _idleTimer?.cancel();
+    _idleTimer = Timer(const Duration(seconds: 45), () {
+      if (_pending != null) return;
+      _c = null;
+      active.value = false;
+    });
+  }
 
   WebViewController get _controller => _c ??= WebViewController()
     ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -58,6 +69,7 @@ class WenkuWebFetcher implements WenkuWeb {
 
   Future<String> _run(Uri url, {LoadRequestMethod method = LoadRequestMethod.get, Uint8List? body, Map<String, String> headers = const {}}) {
     final job = _queue.then((_) async {
+      _idleTimer?.cancel();
       active.value = true;
       final done = _pending = Completer<String>();
       await _controller.loadRequest(url, method: method, body: body, headers: headers);
@@ -69,6 +81,7 @@ class WenkuWebFetcher implements WenkuWeb {
         throw WenkuWebError(e.message);
       } finally {
         _pending = null;
+        _touchIdle();
       }
     });
     _queue = job.then((_) {}, onError: (_) {});

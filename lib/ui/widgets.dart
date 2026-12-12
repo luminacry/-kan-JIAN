@@ -83,9 +83,9 @@ class CoverImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // 「自定义封面效果」只加一层绘制，不改布局、不改裁切；关掉时保留轻柔的纸书装订遮罩。
-    Widget framed(BuildContext context, Widget base, {required bool plain}) => ListenableBuilder(
-          listenable: ReaderPrefs.instance,
-          builder: (context, _) => ClipRRect(
+    Widget framed(BuildContext context, Widget base, {required bool plain}) => ValueListenableBuilder<bool>(
+          valueListenable: ReaderPrefs.instance.coverFrameNotifier,
+          builder: (context, coverFrame, _) => ClipRRect(
             borderRadius: BorderRadius.circular(radius),
             child: SizedBox(
               width: width,
@@ -93,7 +93,7 @@ class CoverImage extends StatelessWidget {
               child: Stack(fit: StackFit.expand, children: [
                 base,
                 if (spineMask && width >= 48) _BookSpineOverlay(radius: radius),
-                if (ReaderPrefs.instance.coverFrame) CoverFrame(small: width < 64, plain: plain, radius: radius),
+                if (coverFrame) CoverFrame(small: width < 64, plain: plain, radius: radius),
               ]),
             ),
           ),
