@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -550,7 +549,11 @@ class _Tile extends StatelessWidget {
   }
 }
 
-/// 番茄同款精巧小圆角磨砂角标（纯黑白灰演绎：更新深底白字 / 完结浅底墨字）。
+/// 番茄同款精巧小圆角角标（纯黑白灰演绎：更新深底白字 / 完结浅底墨字）。
+///
+/// 18dp 高度且不透明度 88–94% 的角标在每张卡片上使用 `BackdropFilter` 几乎看不出模糊差异，
+/// 却会让三列网格在每次滚动重绘时产生 9–12 个独立 GPU SaveLayer 离屏模糊 Pass；
+/// 改用高纯度半透明底色 + 0.5px 细描边，外观一致且零离屏模糊开销。
 class _FrostedCornerBadge extends StatelessWidget {
   const _FrostedCornerBadge({required this.label, required this.strong});
 
@@ -561,25 +564,24 @@ class _FrostedCornerBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = IosColors.isDark;
     final bg = strong
-        ? (dark ? const Color(0xE6F3F3F5) : const Color(0xC7141518))
-        : (dark ? const Color(0xCC18191E) : const Color(0xD6FFFFFF));
+        ? (dark ? const Color(0xF0F3F3F5) : const Color(0xE0141518))
+        : (dark ? const Color(0xEB18191E) : const Color(0xEBFFFFFF));
     final fg = strong
         ? (dark ? const Color(0xFF111215) : const Color(0xFFFFFFFF))
         : (dark ? const Color(0xFFD6D8DF) : const Color(0xFF3A3C44));
-    final box = Container(
+    final borderColor = strong
+        ? (dark ? const Color(0x33000000) : const Color(0x26FFFFFF))
+        : (dark ? const Color(0x2BFFFFFF) : const Color(0x22141518));
+    return Container(
       height: 18,
       padding: const EdgeInsets.symmetric(horizontal: 5.5),
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: borderColor, width: .5),
       ),
       child: Text(label, style: TextStyle(fontSize: 10, height: 1, fontWeight: FontWeight.w600, color: fg)),
-    );
-    if (GlassScope.reduced(context)) return box;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(4),
-      child: BackdropFilter(filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8), child: box),
     );
   }
 }

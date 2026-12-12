@@ -104,64 +104,82 @@ List<NovelPage> paginateNovel(
     }
     if (block is! String || block.trim().isEmpty) continue;
 
-    var rest = block;
-    var first = true;
-    while (rest.isNotEmpty) {
-      final tp = TextPainter(
-        text: TextSpan(text: rest, style: style),
-        textDirection: TextDirection.ltr,
-        textAlign: TextAlign.justify,
-        textScaler: textScaler,
-      )..layout(maxWidth: width);
+    // 对整段只执行一次 TextPainter.layout，随后在线性遍历行高时直接按行累加切页，
+    // 把长段落跨 K 页时的复杂度从 O(K^2) 降到 O(1) 次 layout。
+    final tp = TextPainter(
+      text: TextSpan(text: block, style: style),
+      textDirection: TextDirection.ltr,
+      textAlign: TextAlign.justify,
+      textScaler: textScaler,
+    )..layout(maxWidth: width);
 
-      final cut = _cut(tp, rest, left);
+    final lines = tp.computeLineMetrics();
+    if (lines.isEmpty) {
       tp.dispose();
+      continue;
+    }
 
-      if (cut.head.isEmpty) {
-        // 这一页连一行都放不下：换页重来。
-        flush();
-        continue;
+    var startOffset = 0;
+    var accTop = 0.0;
+    var lineIdx = 0;
+    var first = true;
+    while (lineIdx < lines.length) {
+      var used = 0.0;
+      var endLine = lineIdx - 1;
+      for (var i = lineIdx; i < lines.length; i++) {
+        final h = lines[i].height;
+        if (used + h > left + .01) break;
+        used += h;
+        endLine = i;
       }
-      final ends = cut.tail.isEmpty;
-      current.add(NovelTextBlock(cut.head, paragraphStart: first, paragraphEnd: ends));
-      left -= cut.used;
-      rest = cut.tail;
+
+      if (endLine < lineIdx) {
+        // 这一页连下一行都放不下：换页重来。
+        if (current.isNotEmpty) {
+          flush();
+          continue;
+        }
+        // 单行高度大于整页高度的极端情况：至少推进一行避免死循环。
+        used = lines[lineIdx].height;
+        endLine = lineIdx;
+      }
+
+      accTop += used;
+      final isLastLine = endLine == lines.length - 1;
+      int endOffset;
+      if (isLastLine) {
+        endOffset = block.length;
+      } else {
+        // 下一行顶边 + 0.5px，取下一行行首的字符偏移。
+        endOffset = tp.getPositionForOffset(Offset(0, accTop + .5)).offset.clamp(startOffset, block.length);
+        if (endOffset <= startOffset) {
+          // 防御：若因异常字形偏移未前进，强制结束本段避免死循环。
+          endOffset = block.length;
+        }
+      }
+
+      final piece = block.substring(startOffset, endOffset);
+      final ends = endOffset >= block.length;
+      current.add(NovelTextBlock(piece, paragraphStart: first, paragraphEnd: ends));
+      left -= used;
+      startOffset = endOffset;
+      lineIdx = endLine + 1;
       first = false;
+
       if (!ends) {
         flush();
-      } else if (left > 0) {
-        left -= gap;
-        if (left <= 0) flush();
+      } else {
+        if (left > 0) {
+          left -= gap;
+          if (left <= 0) flush();
+        }
+        break;
       }
     }
+    tp.dispose();
   }
   flush();
   return pages;
-}
-
-typedef _Cut = ({String head, String tail, double used});
-
-/// 从 [text] 里切出能塞进 [available] 高度的部分。
-_Cut _cut(TextPainter tp, String text, double available) {
-  final lines = tp.computeLineMetrics();
-  if (lines.isEmpty) return (head: '', tail: text, used: 0);
-  if (available <= 0) return (head: '', tail: text, used: 0);
-
-  var used = 0.0;
-  var last = -1;
-  for (var i = 0; i < lines.length; i++) {
-    final h = lines[i].height;
-    if (used + h > available + .01) break;
-    used += h;
-    last = i;
-  }
-  if (last == lines.length - 1) return (head: text, tail: '', used: used);
-  if (last < 0) return (head: '', tail: text, used: 0);
-
-  // [used] 正好是下一行的顶边，取这一行行首的字符下标。
-  final pos = tp.getPositionForOffset(Offset(0, used + .5)).offset.clamp(0, text.length);
-  if (pos <= 0 || pos >= text.length) return (head: text, tail: '', used: used);
-  return (head: text.substring(0, pos), tail: text.substring(pos), used: used);
 }
 
 /// 把一章正文和插图整理成分页输入：解析时用 `[插图]` 占位，这里按顺序换成图片。

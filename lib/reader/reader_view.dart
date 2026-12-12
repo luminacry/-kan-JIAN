@@ -77,6 +77,7 @@ class _ReaderViewState extends State<ReaderView> {
 
   /// 条漫 `ListView` 的 key：[_itemAtViewportMiddle] 从这里摸到渲染层的 sliver。
   final _listKey = GlobalKey();
+  RenderSliverMultiBoxAdaptor? _cachedSliver;
 
   List<Object> get _items => widget.controller.chapters?.items ?? const [];
 
@@ -124,6 +125,7 @@ class _ReaderViewState extends State<ReaderView> {
     _scroll = ScrollController();
     _restoreItem = null;
     _restoreDone = false;
+    _cachedSliver = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       oldPager.dispose();
       oldScroll.dispose();
@@ -162,6 +164,7 @@ class _ReaderViewState extends State<ReaderView> {
 
   void _onController() {
     if (!mounted) return;
+    _cachedSliver = null;
     setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
   }
@@ -402,8 +405,10 @@ class _ReaderViewState extends State<ReaderView> {
     return false;
   }
 
-  /// 从 `ListView` 的渲染树里取出真正承载条目的 sliver。
+  /// 从 `ListView` 的渲染树里取出真正承载条目的 sliver，并缓存引用避免滚动每帧 DFS。
   RenderSliverMultiBoxAdaptor? _sliver() {
+    final cached = _cachedSliver;
+    if (cached != null && cached.attached) return cached;
     final root = _listKey.currentContext?.findRenderObject();
     if (root == null) return null;
     RenderSliverMultiBoxAdaptor? found;
@@ -417,15 +422,16 @@ class _ReaderViewState extends State<ReaderView> {
     }
 
     find(root);
-    return found;
+    return _cachedSliver = found;
   }
 
-  /// 视口中线当前压在哪个条目上。
+  /// 视口中线当前压在哪个条目上。直接用 `SliverConstraints.scrollOffset` +
+  /// `layoutOffset` 比对，避免每帧对每个子 RenderBox 调用 `localToGlobal`。
   int? _itemAtViewportMiddle() {
     final s = _sliver();
-    if (s == null) return null;
+    if (s == null || !s.attached || s.geometry == null) return null;
 
-    final mid = MediaQuery.sizeOf(context).height / 2;
+    final mid = s.constraints.scrollOffset + s.constraints.viewportMainAxisExtent / 2;
     int? hit;
     int? nearest;
     var nearestGap = double.infinity;
@@ -433,8 +439,8 @@ class _ReaderViewState extends State<ReaderView> {
       final data = child.parentData;
       if (data is! SliverMultiBoxAdaptorParentData) continue;
       final index = data.index;
-      if (index == null) continue;
-      final top = child.localToGlobal(Offset.zero).dy;
+      final top = data.layoutOffset;
+      if (index == null || top == null) continue;
       final bottom = top + child.size.height;
       // 中线正落在这个条目里：最准确。
       if (top <= mid && mid <= bottom) {

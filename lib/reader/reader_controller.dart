@@ -32,6 +32,10 @@ class ReaderController extends ChangeNotifier {
   /// 当前阅读位置：话内页下标。
   int pageIndex = 0;
 
+  /// 页码专用通知器：条漫/单页翻页时只通知页码胶囊与进度滑块，
+  /// 不触发整个阅读器页面和 `ReaderView` 重建。
+  final pageNotifier = ValueNotifier<int>(0);
+
   /// 请求跳到某一页（话内下标）。ReaderView 消费后置回 null。
   /// 用 ValueNotifier 而不是回调，是因为跳转可能在 widget 还没建好时发出。
   final seek = ValueNotifier<int?>(null);
@@ -58,6 +62,7 @@ class ReaderController extends ChangeNotifier {
 
   @override
   void dispose() {
+    pageNotifier.dispose();
     seek.dispose();
     _disposed = true;
     super.dispose();
@@ -73,9 +78,11 @@ class ReaderController extends ChangeNotifier {
     if (cached != null && cached.isLoaded) {
       _curr = cached;
       pageIndex = page;
+      pageNotifier.value = page;
     } else {
       _curr = cached ?? (_cache[uuid] = ReaderChapter(Chapter(uuid: uuid, name: '', index: 0, size: 0, groupPathWord: group)));
       pageIndex = page;
+      pageNotifier.value = page;
       _notify();
       await _load(_curr!);
       if (_disposed || !identical(_curr, cached ?? _curr)) return;
@@ -92,14 +99,19 @@ class ReaderController extends ChangeNotifier {
     if (identical(target, _curr)) return;
     _curr = target;
     pageIndex = page;
+    pageNotifier.value = page;
     _rebuildWindow();
     _notify();
   }
 
   /// 回到当前话的某一页（目录跳转、回到本话开头）。
+  ///
+  /// 只更新 [pageNotifier]，不调用 [_notify] 重建 `ReaderView` 与整棵阅读树，
+  /// 避免在快速滑动条漫时每过一页就触发整页 rebuild。
   void setPage(int index) {
+    if (pageIndex == index) return;
     pageIndex = index;
-    _notify();
+    pageNotifier.value = index;
   }
 
   /// 请求阅读区跳到第 [index] 页。

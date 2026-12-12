@@ -67,6 +67,8 @@ class _IosNovelPageState extends State<IosNovelPage> {
 
   @override
   void dispose() {
+    _p.flush();
+    _store.flush();
     SystemChrome.setSystemUIOverlayStyle(pageChrome);
     super.dispose();
   }
@@ -171,7 +173,10 @@ class _IosNovelPageState extends State<IosNovelPage> {
               ),
               Positioned.fill(
                 child: IgnorePointer(
-                  child: ColoredBox(color: Colors.black.withValues(alpha: (1 - _p.brightness) * .7)),
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: _p.brightnessNotifier,
+                    builder: (context, b, _) => ColoredBox(color: Colors.black.withValues(alpha: (1 - b) * .7)),
+                  ),
                 ),
               ),
               // 顶栏下面垫一层纸色渐隐，书名和按钮不直接压在正文上。
@@ -476,19 +481,26 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
         ),
         const SizedBox(height: 14),
         _card([
-          Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: Row(
+          ValueListenableBuilder<double>(
+            valueListenable: _p.brightnessNotifier,
+            builder: (context, b, _) => Column(
               children: [
-                Text('页面亮度', style: TextStyle(fontSize: 15, color: IosColors.ink)),
-                const Spacer(),
-                Text('${(_p.brightness * 100).round()}%', style: TextStyle(fontSize: 15, color: IosColors.muted)),
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Row(
+                    children: [
+                      Text('页面亮度', style: TextStyle(fontSize: 15, color: IosColors.ink)),
+                      const Spacer(),
+                      Text('${(b * 100).round()}%', style: TextStyle(fontSize: 15, color: IosColors.muted)),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  width: double.infinity,
+                  child: CupertinoSlider(value: b, min: .3, max: 1, activeColor: IosColors.accent, onChanged: (v) => _p.brightness = v),
+                ),
               ],
             ),
-          ),
-          SizedBox(
-            width: double.infinity,
-            child: CupertinoSlider(value: _p.brightness, min: .3, max: 1, activeColor: IosColors.accent, onChanged: (v) => _p.brightness = v),
           ),
         ]),
       ],

@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../ios/ios_theme.dart';
 import 'reader_theme.dart';
 import 'reading_mode.dart';
 
@@ -21,7 +22,8 @@ class ModeGlyph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = _GlyphColors.of(selected);
-    final svg = _cache.putIfAbsent('${mode.name}@${selected ? 1 : 0}', () => _build(mode, colors));
+    final darkTag = IosColors.isDark ? 'd' : 'l';
+    final svg = _cache.putIfAbsent('${mode.name}@${selected ? 1 : 0}@$darkTag', () => _build(mode, colors));
     return SvgPicture.string(svg, width: size, height: size);
   }
 

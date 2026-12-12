@@ -66,6 +66,14 @@ class _IosAppState extends State<IosApp> with WidgetsBindingObserver {
   @override
   void didChangePlatformBrightness() => _apply();
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive || state == AppLifecycleState.detached) {
+      ReaderPrefs.instance.flush();
+      LibraryStore.instance.flush();
+    }
+  }
+
   void _apply() {
     final dark = _wantDark;
     if (dark == IosColors.isDark || !mounted) return;

@@ -37,8 +37,8 @@ void main() {
   // 偏好写入默认去抖 320ms。测试里关掉：否则用例结束时会挂着定时器，
   // flutter_test 会报「A Timer is still pending even after the widget tree was disposed」。
   // （tearDown 太晚，那个断言在用例体结束时就跑了。）
-  setUp(() => ReaderPrefs.debounce = false);
-  tearDown(() => ReaderPrefs.debounce = true);
+  setUp(() => ReaderPrefs.debounce = LibraryStore.debounce = false);
+  tearDown(() => ReaderPrefs.debounce = LibraryStore.debounce = true);
 
   Future<void> pump(WidgetTester tester, Widget child) async {
     tester.view.physicalSize = const Size(1179, 2556);

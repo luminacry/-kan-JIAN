@@ -159,7 +159,20 @@ class LibraryStore extends ChangeNotifier {
   final _entries = <String, ShelfEntry>{};
   final _read = <String, Set<String>>{};
 
+  /// 落盘去抖：翻页/快速滑动时避免每翻一页就同步 `jsonEncode` 全量书架与已读记录。
+  static bool debounce = true;
+  Timer? _shelfTimer;
+  Timer? _readTimer;
+  bool _shelfDirty = false;
+  bool _readDirty = false;
+
   void _load() {
+    _shelfTimer?.cancel();
+    _readTimer?.cancel();
+    _shelfTimer = null;
+    _readTimer = null;
+    _shelfDirty = false;
+    _readDirty = false;
     _entries.clear();
     _read.clear();
     final raw = _prefs.getString(_kShelf);
@@ -175,10 +188,44 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
-  void _save() {
-    _prefs.setString(_kShelf, jsonEncode(_entries.values.map((e) => e.toJson()).toList()));
-    _prefs.setString(_kRead, jsonEncode(_read.map((k, v) => MapEntry(k, v.toList()))));
+  void _save({bool shelf = true, bool read = false}) {
+    if (shelf) _shelfDirty = true;
+    if (read) _readDirty = true;
     notifyListeners();
+    if (!debounce) {
+      flush();
+      return;
+    }
+    if (shelf) {
+      _shelfTimer?.cancel();
+      _shelfTimer = Timer(const Duration(milliseconds: 400), _flushShelf);
+    }
+    if (read) {
+      _readTimer?.cancel();
+      _readTimer = Timer(const Duration(milliseconds: 400), _flushRead);
+    }
+  }
+
+  void _flushShelf() {
+    _shelfTimer?.cancel();
+    _shelfTimer = null;
+    if (!_shelfDirty) return;
+    _shelfDirty = false;
+    _prefs.setString(_kShelf, jsonEncode([for (final e in _entries.values) e.toJson()]));
+  }
+
+  void _flushRead() {
+    _readTimer?.cancel();
+    _readTimer = null;
+    if (!_readDirty) return;
+    _readDirty = false;
+    _prefs.setString(_kRead, jsonEncode({for (final e in _read.entries) e.key: e.value.toList()}));
+  }
+
+  /// 立刻落盘（退出阅读器、切后台时调用）。
+  void flush() {
+    _flushShelf();
+    _flushRead();
   }
 
   /// 书架上的作品（已追更），最近阅读在前。
@@ -356,7 +403,7 @@ class LibraryStore extends ChangeNotifier {
   bool isRead(String id, String chapterUuid) => _read[id]?.contains(chapterUuid) ?? false;
 
   void markRead(String id, String chapterUuid) {
-    if ((_read[id] ??= {}).add(chapterUuid)) _save();
+    if ((_read[id] ??= {}).add(chapterUuid)) _save(shelf: false, read: true);
   }
 
   /// 清除阅读记录：保留书架上的作品和追更状态，只清掉阅读位置和已读标记。
@@ -372,7 +419,7 @@ class LibraryStore extends ChangeNotifier {
         ..progress = 0;
     }
     _read.clear();
-    _save();
+    _save(shelf: true, read: true);
   }
 }
 
@@ -431,19 +478,28 @@ class ReaderPrefs extends ChangeNotifier {
 
   final _v = Map<String, Object>.of(defaults);
 
+  /// 细粒度通知器：避免拖动亮度、切换封面效果或后台时间戳更新时触发无关页面/全量封面重建。
+  final coverFrameNotifier = ValueNotifier<bool>(defaults['coverFrame']! as bool);
+  final brightnessNotifier = ValueNotifier<double>(defaults['brightness']! as double);
+  final mangaBrightnessNotifier = ValueNotifier<double>(defaults['mangaBrightness']! as double);
+
   void _load() {
     _v
       ..clear()
       ..addAll(defaults);
     final raw = _prefs.getString(_k);
-    if (raw == null) return;
-    (jsonDecode(raw) as Map).forEach((k, v) {
-      if (defaults.containsKey(k) && v != null && v.runtimeType == defaults[k]!.runtimeType) {
-        _v[k as String] = v as Object;
-      } else if (defaults[k] is double && v is num) {
-        _v[k as String] = v.toDouble();
-      }
-    });
+    if (raw != null) {
+      (jsonDecode(raw) as Map).forEach((k, v) {
+        if (defaults.containsKey(k) && v != null && v.runtimeType == defaults[k]!.runtimeType) {
+          _v[k as String] = v as Object;
+        } else if (defaults[k] is double && v is num) {
+          _v[k as String] = v.toDouble();
+        }
+      });
+    }
+    coverFrameNotifier.value = _v['coverFrame']! as bool;
+    brightnessNotifier.value = _v['brightness']! as double;
+    mangaBrightnessNotifier.value = _v['mangaBrightness']! as double;
   }
 
   T _get<T>(String k) => _v[k] as T;
@@ -457,11 +513,14 @@ class ReaderPrefs extends ChangeNotifier {
   /// 测试里设成 false，否则用例结束时会有个挂着的定时器。
   static bool debounce = true;
 
-  void _set(String k, Object v) {
+  void _set(String k, Object v, {bool notify = true}) {
     // 值没变就不通知。拖滑块时同一档会重复回调，没必要让整棵树重建。
     if (_v[k] == v) return;
     _v[k] = v;
-    notifyListeners();
+    if (k == 'coverFrame') coverFrameNotifier.value = v as bool;
+    if (k == 'brightness') brightnessNotifier.value = v as double;
+    if (k == 'mangaBrightness') mangaBrightnessNotifier.value = v as double;
+    if (notify) notifyListeners();
     if (!debounce) {
       _flush();
       return;
@@ -482,7 +541,7 @@ class ReaderPrefs extends ChangeNotifier {
   int get theme => _get('theme');
   set theme(int v) => _set('theme', v);
   double get brightness => _get('brightness');
-  set brightness(double v) => _set('brightness', v);
+  set brightness(double v) => _set('brightness', v, notify: false);
   int get font => _get('font');
   set font(int v) => _set('font', v);
   double get fontSize => _get('fontSize');
@@ -534,7 +593,7 @@ class ReaderPrefs extends ChangeNotifier {
 
   /// 漫画页面明暗，0.3–1；只模拟，不改系统亮度。
   double get mangaBrightness => _get('mangaBrightness');
-  set mangaBrightness(double v) => _set('mangaBrightness', v);
+  set mangaBrightness(double v) => _set('mangaBrightness', v, notify: false);
 
   /// `host:port`，空串表示直连；重启后生效。
   String get proxy => _get('proxy');
@@ -553,10 +612,10 @@ class ReaderPrefs extends ChangeNotifier {
   set shelfSection(int v) => _set('shelfSection', v.clamp(0, 1));
 
   int get lastShelfSync => _get('lastShelfSync');
-  set lastShelfSync(int v) => _set('lastShelfSync', v);
+  set lastShelfSync(int v) => _set('lastShelfSync', v, notify: false);
 
   int get lastUpdateCheck => _get('lastUpdateCheck');
-  set lastUpdateCheck(int v) => _set('lastUpdateCheck', v);
+  set lastUpdateCheck(int v) => _set('lastUpdateCheck', v, notify: false);
 
   /// 每次启动自动检查更新；关掉后只有手动「检查更新」才查。
   bool get autoUpdate => _get('autoUpdate');

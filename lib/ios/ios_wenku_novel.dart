@@ -57,6 +57,8 @@ class _IosWenkuNovelPageState extends State<IosWenkuNovelPage> {
 
   @override
   void dispose() {
+    _prefs.flush();
+    _store.flush();
     SystemChrome.setSystemUIOverlayStyle(pageChrome);
     super.dispose();
   }
@@ -232,7 +234,10 @@ class _IosWenkuNovelPageState extends State<IosWenkuNovelPage> {
               Positioned.fill(child: _body(colors, top, bottom)),
               Positioned.fill(
                 child: IgnorePointer(
-                  child: ColoredBox(color: Colors.black.withValues(alpha: (1 - _prefs.brightness) * .7)),
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: _prefs.brightnessNotifier,
+                    builder: (context, b, _) => ColoredBox(color: Colors.black.withValues(alpha: (1 - b) * .7)),
+                  ),
                 ),
               ),
               // 顶栏下面垫一层纸色渐隐，书名和按钮不直接压在正文上。
