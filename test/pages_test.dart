@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:pastemangax/core/account.dart';
+import 'package:pastemangax/core/reader_metrics.dart';
 import 'package:pastemangax/core/shelf_sync.dart';
 import 'package:pastemangax/core/store.dart';
 import 'package:pastemangax/core/update_service.dart';
@@ -234,6 +235,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(ReaderPrefs.instance.mangaScroll, isTrue);
     expect(ReaderPrefs.instance.mangaMode, 4);
+  });
+
+  uiTest('我的：仅诊断构建允许查看无书名的性能摘要', (tester) async {
+    LibraryStore.instance.put(manga('private-title'));
+    await pump(tester, const IosMinePage());
+    final entry = find.text('阅读性能');
+    expect(entry, readerDiagnostics ? findsOneWidget : findsNothing);
+    if (!readerDiagnostics) return;
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('提交给存储插件'), findsOneWidget);
+    expect(find.textContaining('private-title'), findsNothing);
+    expect(find.text('复制报告'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('复制报告'), findsNothing);
   });
 
   // 版本号是 PackageInfo → UpdateService.currentVersion() 读回来的，这条链路

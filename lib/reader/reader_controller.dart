@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/api.dart';
 import '../core/models.dart';
+import '../core/reader_metrics.dart';
 import 'reader_models.dart';
 
 /// 阅读器的数据层：管当前话、上一话、下一话的载入与预载。
@@ -151,7 +152,7 @@ class ReaderController extends ChangeNotifier {
       ..error = null;
     if (identical(ch, _curr)) _notify();
     try {
-      final c = await MangaApi.instance.chapter(pathWord, ch.uuid);
+      final c = await ReaderMetric.comic.track(() => MangaApi.instance.chapter(pathWord, ch.uuid));
       if (_disposed) return;
       // 原地补齐：视图里已经拿到的引用仍然有效。
       ch.fill(c.chapter, c.images);

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../core/chapter_browser.dart';
 import '../core/config.dart';
 import '../core/models.dart';
+import '../core/reader_metrics.dart';
 import '../core/store.dart';
 import '../reader/reader_controller.dart';
 import '../reader/reader_models.dart';
@@ -91,6 +92,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
   @override
   void initState() {
     super.initState();
+    ReaderMetrics.enter();
     _prefs.addListener(_onPrefs);
     _ctl.pageNotifier.addListener(_onPageChanged);
     _lastMode = _prefs.mangaMode;
@@ -133,6 +135,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
 
   @override
   void dispose() {
+    ReaderMetrics.exit();
     _tipTimer?.cancel();
     _prefs.removeListener(_onPrefs);
     // 退出阅读器时把去抖中的偏好与阅读进度立刻写掉，避免快速退出丢设置或进度。
@@ -222,7 +225,15 @@ class _IosReaderPageState extends State<IosReaderPage> {
       final url = imageUrlFor(pages[index].url, saver: window.saver);
       final provider = CachedNetworkImageProvider(url, headers: AppConfig.imageHeaders);
       final target = ResizeImage.resizeIfNeeded(window.width, null, provider);
-      precacheImage(target, context).ignore();
+      if (readerDiagnostics) {
+        ReaderMetric.prefetch.track(() async {
+          var loaded = true;
+          await precacheImage(target, context, onError: (_, _) => loaded = false);
+          return loaded;
+        }).ignore();
+      } else {
+        precacheImage(target, context).ignore();
+      }
     }
   }
 

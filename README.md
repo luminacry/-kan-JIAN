@@ -66,6 +66,8 @@
 
 需要 Flutter 3.47 及以上。
 
+在 GitHub Actions 手动运行 `iOS IPA`，选择 `dev` 且留空 `release_tag`，可生成独立的「栞间测试版」（`com.pastemangax.reader.diagnostics`）。「我的 → 阅读性能」仅在诊断构建中出现，统计本次运行的阅读帧、加载与存储开销，可手动复制报告。存储提交计时截至插件返回，不代表物理磁盘耗时。
+
 ```bash
 flutter pub get
 flutter run

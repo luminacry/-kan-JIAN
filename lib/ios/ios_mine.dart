@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -8,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/account.dart';
 import '../core/api.dart';
 import '../core/config.dart';
+import '../core/reader_metrics.dart';
 import '../core/store.dart';
 import '../core/update_service.dart';
 import '../ui/format.dart' show formatBytes;
@@ -100,6 +102,14 @@ class _IosMinePageState extends State<IosMinePage> {
 
   void _open(Widget page) => Navigator.of(context).push(appRoute<void>((_) => page));
 
+  Future<void> _showMetrics() async {
+    final report = ReaderMetrics.report();
+    final copy = await showAppConfirm(context, title: '阅读性能 · 本次运行', message: report, confirm: '复制报告', cancel: '关闭');
+    if (!copy) return;
+    await Clipboard.setData(ClipboardData(text: report));
+    if (mounted) showIosToast(context, '已复制性能报告');
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListView(
@@ -139,6 +149,7 @@ class _IosMinePageState extends State<IosMinePage> {
           ),
         ]),
         InsetGroup(children: [
+          if (readerDiagnostics) IosRow(icon: 'history', title: '阅读性能', onTap: _showMetrics),
           IosRow(icon: 'info', title: '关于 栞间', onTap: () => _open(const IosAboutPage())),
         ]),
       ],

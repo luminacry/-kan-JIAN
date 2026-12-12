@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/reader_metrics.dart';
 import '../core/store.dart';
 import '../data/sample_novel.dart';
 import '../ui/icons.dart';
@@ -57,6 +58,7 @@ class _IosNovelPageState extends State<IosNovelPage> {
   @override
   void initState() {
     super.initState();
+    ReaderMetrics.enter();
     final e = _store.entry(SampleNovel.id);
     final saved = int.tryParse(e?.chapterUuid?.replaceFirst('c', '') ?? '');
     if (saved != null && saved < SampleNovel.chapters.length) {
@@ -67,6 +69,7 @@ class _IosNovelPageState extends State<IosNovelPage> {
 
   @override
   void dispose() {
+    ReaderMetrics.exit();
     _p.flush();
     _store.flush();
     SystemChrome.setSystemUIOverlayStyle(pageChrome);

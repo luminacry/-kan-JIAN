@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../core/reader_metrics.dart';
 import 'novel_pages.dart';
 
 /// 小说正文：左右分页（默认）或整章上下滚动。
@@ -128,7 +129,7 @@ class NovelBodyState extends State<NovelBody> {
     }
     final old = _pages;
     final oldIndex = _index;
-    _pages = paginateNovel(widget.blocks, style: widget.style, width: width, height: height);
+    _pages = ReaderMetric.layout.measure(() => paginateNovel(widget.blocks, style: widget.style, width: width, height: height));
     if (_pages.isEmpty) {
       _index = 0;
       return;
@@ -171,10 +172,8 @@ class NovelBodyState extends State<NovelBody> {
       builder: (context, c) {
         final size = Size(c.maxWidth, c.maxHeight);
         if (size != _size) {
-          final first = _size == Size.zero;
           _size = size;
           _rebuild();
-          if (first) _syncPager();
         }
         return widget.paged ? _paged() : _scrolled();
       },

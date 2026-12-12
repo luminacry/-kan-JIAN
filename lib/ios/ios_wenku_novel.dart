@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/api.dart' show ApiException;
+import '../core/reader_metrics.dart';
 import '../core/store.dart';
 import '../core/wenku.dart';
 import '../core/wenku_models.dart';
@@ -51,12 +52,14 @@ class _IosWenkuNovelPageState extends State<IosWenkuNovelPage> {
   @override
   void initState() {
     super.initState();
+    ReaderMetrics.enter();
     _title = widget.name;
     _load();
   }
 
   @override
   void dispose() {
+    ReaderMetrics.exit();
     _prefs.flush();
     _store.flush();
     SystemChrome.setSystemUIOverlayStyle(pageChrome);
@@ -105,7 +108,7 @@ class _IosWenkuNovelPageState extends State<IosWenkuNovelPage> {
       _needLogin = false;
     });
     try {
-      final content = await _svc.content(aid: c.aid, cls: c.cls, cid: ch.cid);
+      final content = await ReaderMetric.novel.track(() => _svc.content(aid: c.aid, cls: c.cls, cid: ch.cid));
       if (!mounted) return;
       final e = _store.entry(wenkuIdOf(c.aid));
       setState(() {

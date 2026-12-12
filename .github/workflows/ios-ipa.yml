@@ -26,6 +26,9 @@ on:
 permissions:
   contents: write
 
+env:
+  READER_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.release_tag == '' }}
+
 jobs:
   ipa:
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.runner) || 'macos-26-intel' }}
@@ -67,10 +70,19 @@ jobs:
 
       - run: xcodebuild -version
       - run: flutter pub get
-      - run: flutter test
+      - run: flutter test --dart-define=READER_DIAGNOSTICS="$READER_DIAGNOSTICS"
 
-      - name: 构建（不签名）
-        run: flutter build ios --release --no-codesign
+      - &build-ios
+        name: 构建（不签名）
+        run: |
+          if [ "$READER_DIAGNOSTICS" = true ]; then
+            plutil -replace CFBundleDisplayName -string '栞间测试版' ios/Runner/Info.plist
+            sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.pastemangax\.reader;/PRODUCT_BUNDLE_IDENTIFIER = com.pastemangax.reader.diagnostics;/' ios/Runner.xcodeproj/project.pbxproj
+          fi
+          flutter build ios --release --no-codesign --dart-define=READER_DIAGNOSTICS="$READER_DIAGNOSTICS"
+          if [ "$READER_DIAGNOSTICS" = true ]; then
+            test "$(plutil -extract CFBundleIdentifier raw build/ios/iphoneos/Runner.app/Info.plist)" = com.pastemangax.reader.diagnostics
+          fi
 
       - name: 打包 IPA
         run: |
@@ -147,10 +159,9 @@ jobs:
 
       - run: xcodebuild -version
       - run: flutter pub get
-      - run: flutter test
+      - run: flutter test --dart-define=READER_DIAGNOSTICS="$READER_DIAGNOSTICS"
 
-      - name: 构建（不签名）
-        run: flutter build ios --release --no-codesign
+      - *build-ios
 
       - name: 打包 IPA
         run: |
