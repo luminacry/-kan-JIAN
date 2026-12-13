@@ -1,4 +1,17 @@
+import 'dart:math' show max;
+
 import 'package:flutter/widgets.dart';
+
+class WindowLayout {
+  WindowLayout._();
+
+  static const medium = 600.0;
+  static const expanded = 840.0;
+  static const singleColumn = 760.0;
+  static const controls = 640.0;
+
+  static double readerBarInset(double width) => max(Space.x4, (width - controls) / 2);
+}
 
 /// 全局间距刻度。
 ///
@@ -49,6 +62,7 @@ class Dock {
   Dock._();
 
   static const height = 64.0;
+  static const maxWidth = 480.0;
 
   /// 胶囊与手势条之间留的距离。
   static const gap = Space.x2;

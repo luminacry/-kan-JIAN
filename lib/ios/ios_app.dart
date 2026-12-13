@@ -1,5 +1,3 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
@@ -15,7 +13,7 @@ import '../core/store.dart';
 import '../core/update_service.dart';
 import '../ui/format.dart' show formatBytes;
 import '../ui/tab_dock.dart';
-import '../ui/tokens.dart' show Dock, ScrollEdge;
+import '../ui/tokens.dart' show Dock, ScrollEdge, WindowLayout;
 import 'ios_detail.dart';
 import 'ios_discover.dart';
 import 'ios_mine.dart';
@@ -32,6 +30,18 @@ import 'ios_wenku_novel.dart';
 class IosApp extends StatefulWidget {
   const IosApp({super.key});
 
+  static bool? _portraitOnly;
+
+  static Future<void> syncOrientation() async {
+    final display = WidgetsBinding.instance.platformDispatcher.implicitView?.display;
+    final portraitOnly = defaultTargetPlatform != TargetPlatform.android ||
+        display == null ||
+        display.size.shortestSide / display.devicePixelRatio < WindowLayout.medium;
+    if (_portraitOnly == portraitOnly) return;
+    _portraitOnly = portraitOnly;
+    await SystemChrome.setPreferredOrientations(portraitOnly ? const [DeviceOrientation.portraitUp] : const []);
+  }
+
   @override
   State<IosApp> createState() => _IosAppState();
 }
@@ -44,6 +54,7 @@ class _IosAppState extends State<IosApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    IosApp.syncOrientation();
     _prefs.addListener(_apply);
     GlassScope.reduce.value = _prefs.reduceTransparency;
     IosColors.isDark = _wantDark;
@@ -65,6 +76,9 @@ class _IosAppState extends State<IosApp> with WidgetsBindingObserver {
 
   @override
   void didChangePlatformBrightness() => _apply();
+
+  @override
+  void didChangeMetrics() => IosApp.syncOrientation();
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -96,32 +110,20 @@ class _IosAppState extends State<IosApp> with WidgetsBindingObserver {
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
       // 根部挂一个 1×1 的隐藏 WebView：轻小说源站拦下 HTTP 客户端时用它取页面。
-      // iOS 外面再包一层 Liquid Glass（让玻璃组件能读到 MaterialApp 的明暗模式）；
-      // 安卓走毛玻璃，不需要这层。
-      builder: (context, child) => _Shell(
-        child: Stack(
-          children: [
-            child!,
-            Positioned(left: 0, top: 0, child: WenkuWebFetcher.instance.host()),
-          ],
+      builder: (context, child) => LiquidGlassWidgets.wrap(
+        brightnessResolver: Theme.maybeBrightnessOf,
+        child: GlassScope(
+          reduce: GlassScope.reduce,
+          child: Stack(
+            children: [
+              child!,
+              Positioned(left: 0, top: 0, child: WenkuWebFetcher.instance.host()),
+            ],
+          ),
         ),
       ),
       home: const IosShell(),
     );
-  }
-}
-
-/// iOS 才包 Liquid Glass 的包裹层；安卓只挂 GlassScope（毛玻璃不需要库的上下文）。
-class _Shell extends StatelessWidget {
-  const _Shell({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final scoped = GlassScope(reduce: GlassScope.reduce, child: child);
-    if (!Platform.isIOS) return scoped;
-    return LiquidGlassWidgets.wrap(brightnessResolver: Theme.maybeBrightnessOf, child: scoped);
   }
 }
 
@@ -176,7 +178,11 @@ class _IosShellState extends State<IosShell> {
             Positioned.fill(
               child: FadeSlideIn(
                 delayMs: 45,
-                child: _TabStack(index: index, children: const [IosShelfPage(), IosDiscoverPage(), IosMinePage()]),
+                child: SafeArea(
+                  top: false,
+                  bottom: false,
+                  child: _TabStack(index: index, children: const [IosShelfPage(), IosDiscoverPage(), IosMinePage()]),
+                ),
               ),
             ),
             // 滚动边缘模糊：上下两端都有，这是 iOS 26 的定义（内容与固定控件
@@ -376,20 +382,27 @@ class _TabDock extends StatelessWidget {
       // 抬到系统手势区之上，而不是压进去。以前是 `bottom - 6`，小白条正好盖在
       // 胶囊底部和搜索球下沿。
       bottom: Dock.bottom(context),
-      child: ListenableBuilder(
-        listenable: LibraryStore.instance,
-        builder: (context, _) {
-          final hasUpdate = LibraryStore.instance.entries.any((e) => e.hasUpdate);
-          return ReaderTabDock(
-            selectedIndex: index,
-            pagePosition: IosShell.pagePos,
-            pageDragging: IosShell.pageDragging,
-            hasUpdate: hasUpdate,
-            searchKey: IosShell.searchBallKey,
-            onSelected: _TabStackState.select,
-            onSearch: () => openSearch(context, origin: rectOf(IosShell.searchBallKey.currentContext ?? context)),
-          );
-        },
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        child: Center(
+          child: SizedBox(
+            width: Dock.maxWidth,
+            height: Dock.height,
+            child: ListenableBuilder(
+              listenable: LibraryStore.instance,
+              builder: (context, _) => ReaderTabDock(
+                selectedIndex: index,
+                pagePosition: IosShell.pagePos,
+                pageDragging: IosShell.pageDragging,
+                hasUpdate: LibraryStore.instance.entries.any((entry) => entry.hasUpdate),
+                searchKey: IosShell.searchBallKey,
+                onSelected: _TabStackState.select,
+                onSearch: () => openSearch(context, origin: rectOf(IosShell.searchBallKey.currentContext ?? context)),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -408,8 +421,19 @@ Future<void> iosOpenDetail(BuildContext context, ComicBrief comic, {String? hero
 Future<void> openSearch(BuildContext context, {Rect? origin}) =>
     Navigator.of(context).push(searchRoute((_) => const IosSearchPage(), origin: origin));
 
-Future<void> iosOpenReader(BuildContext context, {required ComicBrief comic, required String group, required String chapterUuid, int initialPage = 0}) =>
-    Navigator.of(context).push(readerRoute((_) => IosReaderPage(comic: comic, group: group, chapterUuid: chapterUuid, initialPage: initialPage)));
+Future<void> iosOpenReader(BuildContext context, {
+  required ComicBrief comic,
+  required String group,
+  required String chapterUuid,
+  int initialPage = 0,
+  bool offlineOnly = false,
+}) => Navigator.of(context).push(readerRoute((_) => IosReaderPage(
+  comic: comic,
+  group: group,
+  chapterUuid: chapterUuid,
+  initialPage: initialPage,
+  offlineOnly: offlineOnly,
+)));
 
 Future<void> iosOpenNovel(BuildContext context) => Navigator.of(context).push(readerRoute((_) => const IosNovelPage()));
 

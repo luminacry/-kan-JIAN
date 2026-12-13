@@ -4,8 +4,11 @@ import '../core/store.dart';
 import '../ui/icons.dart';
 import '../ui/motion.dart';
 import '../ui/tokens.dart' show Space;
+import '../ui/widgets.dart' show ContentLane;
 import 'ios_novel.dart' show novelPaperName, showNovelAppearance;
 import '../reader/page_fit.dart';
+import '../reader/reader_navigation.dart';
+import '../reader/reading_mode.dart';
 import 'ios_theme.dart';
 
 /// 「我的」下的二级设置页：玻璃返回按钮 + 居中标题 + 分组列表。账号同步页也用它。
@@ -22,7 +25,7 @@ class SettingsPage extends StatelessWidget {
       backgroundColor: IosColors.bg,
       body: ListenableBuilder(
         listenable: ReaderPrefs.instance,
-        builder: (context, _) => Stack(children: [
+        builder: (context, _) => ContentLane(child: Stack(children: [
           ListView(
             physics: const BouncingScrollPhysics(),
             padding: EdgeInsets.only(top: top + 60, bottom: 40),
@@ -40,7 +43,7 @@ class SettingsPage extends StatelessWidget {
               ]),
             ),
           ),
-        ]),
+        ])),
       ),
     );
   }
@@ -181,8 +184,8 @@ class _PhonePreview extends StatelessWidget {
 class IosReadingSettingsPage extends StatelessWidget {
   const IosReadingSettingsPage({super.key});
 
-  static const _modeNames = ['单页 · 从左向右', '单页 · 从右向左', '单页 · 从上向下', '单页 · 从下向上', '条漫'];
-  static const _areaNames = ['关闭', '自适应', '左右三分', 'L 形'];
+  static final _modeNames = [for (final mode in ReadingMode.values) mode.label];
+  static const _areaNames = ReaderNavigation.areaNames;
 
   @override
   Widget build(BuildContext context) {
@@ -197,7 +200,7 @@ class IosReadingSettingsPage extends StatelessWidget {
         ),
         IosRow(
           title: '手势分区',
-          subtitle: '点按屏幕哪个区域翻页；中间区域始终是显示 / 隐藏控件',
+          subtitle: '选择翻页和显示控件的点按区域',
           value: _areaNames[p.mangaArea],
           onTap: () => _pick(context, '手势分区', _areaNames, p.mangaArea, (i) => p.mangaArea = i),
         ),

@@ -76,6 +76,22 @@ void main() {
     expect(pages.first.blocks.length, 3);
   });
 
+  test('标题后不足 96dp 时插图另起一页，正常首屏和矮窗口不误插空页', () {
+    const image = NovelImageBlock('first');
+    List<NovelPage> layout(double headerHeight, {double height = 220, double width = 700}) =>
+        paginateNovel([image], style: _style, width: width, height: height, headerHeight: headerHeight);
+
+    for (final headerHeight in [125.0, 219.0, 220.0, 240.0]) {
+      final pages = layout(headerHeight);
+      expect(pages, hasLength(2));
+      expect(pages.first.isEmpty, isTrue);
+      expect(pages.last.blocks, [image]);
+    }
+    expect(layout(124).single.blocks, [image]);
+    expect(layout(0, height: 72).single.blocks, [image]);
+    expect(layout(140, width: 60).single.blocks, [image]);
+  });
+
   test('先把 [插图] 占位换成图片，多的占位直接丢掉', () {
     final blocks = novelBlocksOf(['甲', kNovelImagePlaceholder, '乙', kNovelImagePlaceholder], ['u1']);
     expect(blocks, ['甲', isA<NovelImageBlock>(), '乙']);

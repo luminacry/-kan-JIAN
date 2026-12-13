@@ -3,6 +3,7 @@
 String _str(Object? v) => v == null ? '' : v.toString();
 int _int(Object? v) => v is int ? v : int.tryParse(_str(v)) ?? 0;
 bool _bool(Object? v) => v == true;
+bool _locked(Object? value) => value == true || value == 1 || value == '1' || value == 'true';
 
 /// `status` / `region` 等字段可能是数字，也可能是 `{value, display}`。
 String _display(Object? v) => v is Map ? _str(v['display']) : _str(v);
@@ -189,7 +190,7 @@ class ComicDetail {
       themes: _maps(c['theme']).map((t) => _str(t['name'])).toList(),
       lastChapter: last is Map ? _str(last['name']) : '',
       groups: groups,
-      isLock: _bool(r['is_lock']),
+      isLock: _locked(r['is_lock']) || _locked(c['is_lock']),
       isVip: _bool(r['is_vip']),
     );
   }
@@ -219,6 +220,7 @@ class Chapter {
     this.prev,
     this.next,
     this.created = '',
+    this.isLock = false,
   });
 
   final String uuid;
@@ -231,6 +233,7 @@ class Chapter {
   final String? prev;
   final String? next;
   final String created;
+  final bool isLock;
 
   factory Chapter.fromJson(Map<String, dynamic> j) {
     String? id(Object? v) => _str(v).isEmpty ? null : _str(v);
@@ -243,6 +246,7 @@ class Chapter {
       prev: id(j['prev']),
       next: id(j['next']),
       created: _str(j['datetime_created']),
+      isLock: _locked(j['is_lock']),
     );
   }
 }
@@ -252,6 +256,7 @@ class ChapterContent {
     required this.chapter,
     required this.images,
     required this.isLock,
+    this.hasMissingPages = false,
   });
 
   final Chapter chapter;
@@ -259,13 +264,17 @@ class ChapterContent {
   /// 顺序即阅读顺序。
   final List<String> images;
   final bool isLock;
+  final bool hasMissingPages;
 
   factory ChapterContent.fromJson(Map<String, dynamic> r) {
     final ch = _map(r['chapter'] is Map ? r['chapter'] : r);
+    final contents = ch['contents'];
+    final images = _maps(contents).map((page) => _str(page['url'])).where((url) => url.isNotEmpty).toList();
     return ChapterContent(
       chapter: Chapter.fromJson(ch),
-      images: _maps(ch['contents']).map((c) => _str(c['url'])).where((u) => u.isNotEmpty).toList(),
-      isLock: _bool(r['is_lock']),
+      images: images,
+      isLock: _locked(r['is_lock']) || _locked(ch['is_lock']),
+      hasMissingPages: contents is! List || contents.length != images.length,
     );
   }
 }

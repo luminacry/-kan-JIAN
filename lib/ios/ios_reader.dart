@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -8,7 +9,9 @@ import 'package:flutter/services.dart';
 
 import '../core/chapter_browser.dart';
 import '../core/config.dart';
+import '../core/downloads.dart';
 import '../core/models.dart';
+import '../core/reader_metrics.dart';
 import '../core/store.dart';
 import '../reader/reader_controller.dart';
 import '../reader/reader_models.dart';
@@ -20,17 +23,26 @@ import '../reader/reader_chrome.dart';
 import '../reader/page_fit.dart';
 import '../reader/reader_theme.dart';
 import '../ui/icons.dart';
+import '../ui/tokens.dart' show Space, WindowLayout;
 import '../ui/widgets.dart' show revealChapterRow;
 import '../ui/motion.dart';
 import 'ios_theme.dart';
 
 class IosReaderPage extends StatefulWidget {
-  const IosReaderPage({super.key, required this.comic, required this.group, required this.chapterUuid, this.initialPage = 0});
+  const IosReaderPage({
+    super.key,
+    required this.comic,
+    required this.group,
+    required this.chapterUuid,
+    this.initialPage = 0,
+    this.offlineOnly = false,
+  });
 
   final ComicBrief comic;
   final String group;
   final String chapterUuid;
   final int initialPage;
+  final bool offlineOnly;
 
   @override
   State<IosReaderPage> createState() => _IosReaderPageState();
@@ -38,6 +50,7 @@ class IosReaderPage extends StatefulWidget {
 
 class _IosReaderPageState extends State<IosReaderPage> {
   final _prefs = ReaderPrefs.instance;
+  final _chromeBackdrop = BackdropKey();
   bool _chrome = true;
 
   /// 打开设置 / 目录底部面板时，让阅读画布轻微退缩并收起底部悬浮条，形成因果景深。
@@ -66,10 +79,14 @@ class _IosReaderPageState extends State<IosReaderPage> {
   /// 下一帧再跳下来。这里记下最后一次看到的值，两条栏始终按它排。
   double _insetTop = 0;
   double _insetBottom = 0;
+  Size _window = Size.zero;
 
   /// 阅读引擎：管当前话与前后话的载入。
-  late final ReaderController _ctl = ReaderController(pathWord: widget.comic.pathWord, group: widget.group)
-    ..addListener(_onEngine);
+  late final ReaderController _ctl = ReaderController(
+    pathWord: widget.comic.pathWord,
+    group: widget.group,
+    offlineOnly: widget.offlineOnly,
+  )..addListener(_onEngine);
 
   /// 上一次已触发 precache 的话 + 页窗口，避免重复发起相同的 precacheImage 调用。
   ({List<ReaderPage> pages, int page, int count, bool saver, int? width})? _lastPrecache;
@@ -77,6 +94,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
   /// 首次进入时的手势提示：看到第一张图后弹一次，3 秒自动淡出。
   bool _tip = false;
   Timer? _tipTimer;
+  Timer? _resizePrefetch;
 
   bool get _saver => _prefs.mangaSaver;
 
@@ -91,6 +109,8 @@ class _IosReaderPageState extends State<IosReaderPage> {
   @override
   void initState() {
     super.initState();
+    ReaderMetrics.enter();
+    DownloadStore.instance.enterReader();
     _prefs.addListener(_onPrefs);
     _ctl.pageNotifier.addListener(_onPageChanged);
     _lastMode = _prefs.mangaMode;
@@ -122,10 +142,16 @@ class _IosReaderPageState extends State<IosReaderPage> {
     // 沉浸态下系统把 padding 压成 0，只在拿到真实值时才覆盖缓存——
     // 否则收起系统栏的那一刻，我们自己的两条栏会先贴到屏幕边缘再跳回来。
     final p = MediaQuery.paddingOf(context);
-    if (p.top > 0) _insetTop = p.top;
-    if (p.bottom > 0) _insetBottom = p.bottom;
+    final window = MediaQuery.sizeOf(context);
+    final widthChanged = _window.width != window.width;
+    if (p.top > 0 || window != _window) _insetTop = p.top;
+    if (p.bottom > 0 || window != _window) _insetBottom = p.bottom;
+    _window = window;
     if (_ctl.current == null) {
       _ctl.open(widget.chapterUuid, page: widget.initialPage);
+    } else if (widthChanged) {
+      _resizePrefetch?.cancel();
+      _resizePrefetch = Timer(const Duration(milliseconds: 150), _precache);
     } else {
       _precache();
     }
@@ -133,7 +159,10 @@ class _IosReaderPageState extends State<IosReaderPage> {
 
   @override
   void dispose() {
+    ReaderMetrics.exit();
+    DownloadStore.instance.exitReader();
     _tipTimer?.cancel();
+    _resizePrefetch?.cancel();
     _prefs.removeListener(_onPrefs);
     // 退出阅读器时把去抖中的偏好与阅读进度立刻写掉，避免快速退出丢设置或进度。
     _prefs.flush();
@@ -159,6 +188,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
   /// 亮度和预加载页数改完立刻返回，阅读区一个像素都不动。
   void _onPrefs() {
     if (!mounted) return;
+    if (_prefs.mangaSaver != _lastSaver) unawaited(_ctl.refreshQuality());
     _precache();
     final structural = _prefs.mangaMode != _lastMode ||
         _prefs.mangaSaver != _lastSaver ||
@@ -182,9 +212,6 @@ class _IosReaderPageState extends State<IosReaderPage> {
   }
 
   void _save() {
-    // 条漫恢复上次位置的过程中，视口中线扫过的是「路过」的页而不是读到的那一页。
-    // 这段时间写盘会把用户真实的位置覆盖成第 1 页——这正是「每次进来都是 1」的来源。
-    if (_ctl.restoring) return;
     final c = _ctl.current;
     final pages = c?.pages;
     if (c == null || pages == null || pages.isEmpty || c.locked) return;
@@ -207,33 +234,46 @@ class _IosReaderPageState extends State<IosReaderPage> {
   /// 预取当前页前后各 `mangaPrefetch` 页。
   /// 使用与 [_imagePage] 完全一致的 `memCacheWidth` 键，确保预取缓存能直接命中展示组件、不重复解码两份位图。
   void _precache() {
+    if (_resizePrefetch?.isActive ?? false) return;
     final chapter = _ctl.current;
     final pages = chapter?.pages;
     if (chapter == null || chapter.locked || pages == null || pages.isEmpty) return;
 
     final page = _page.clamp(0, pages.length - 1);
     final count = _prefs.mangaPrefetch;
-    final window = (pages: pages, page: page, count: count, saver: _saver, width: _memCacheWidthFor(context));
+    final window = (pages: pages, page: page, count: count, saver: _saver, width: _memCacheWidthFor(context, _mode));
     if (_lastPrecache == window) return;
     _lastPrecache = window;
 
     for (var index = page - count; index <= page + count; index++) {
       if (index < 0 || index >= pages.length || index == page) continue;
-      final url = imageUrlFor(pages[index].url, saver: window.saver);
-      final provider = CachedNetworkImageProvider(url, headers: AppConfig.imageHeaders);
+      final neighbor = pages[index];
+      final path = neighbor.filePath;
+      final ImageProvider provider = path == null
+          ? CachedNetworkImageProvider(imageUrlFor(neighbor.url, saver: window.saver), headers: AppConfig.imageHeaders)
+          : FileImage(File(path));
       final target = ResizeImage.resizeIfNeeded(window.width, null, provider);
-      precacheImage(target, context).ignore();
+      if (readerDiagnostics) {
+        ReaderMetric.prefetch.track(() async {
+          var loaded = true;
+          await precacheImage(target, context, onError: (_, _) => loaded = false);
+          if (!loaded && path != null) _reportDamage(neighbor);
+          return loaded;
+        }).ignore();
+      } else {
+        precacheImage(target, context, onError: path == null ? null : (_, _) => _reportDamage(neighbor)).ignore();
+      }
     }
   }
 
-  int? _memCacheWidthFor(BuildContext context) {
-    final applies = _fit.resolve(mode: _mode);
+  int? _memCacheWidthFor(BuildContext context, ReadingMode mode) {
+    final applies = _fit.resolve(mode: mode);
     if (applies == PageFit.original) return null;
-    final size = MediaQuery.sizeOf(context);
+    final width = ReaderView.pageWidth(MediaQuery.sizeOf(context).width, mode, _fit);
     final dpr = MediaQuery.devicePixelRatioOf(context);
     // 条漫宽度通常适配屏幕宽度；横向整页缩放允许最高约 1.5x 屏宽以兼顾放大清晰度，仍大幅小于原图体积。
     final factor = applies == PageFit.width ? 1.25 : 1.5;
-    final px = (size.width * dpr * factor).round();
+    final px = (width * dpr * factor).round();
     return px > 0 ? px : null;
   }
 
@@ -255,7 +295,12 @@ class _IosReaderPageState extends State<IosReaderPage> {
 
   /// 换话：交给引擎，它会重建三话窗口。
   void _openChapter(String? uuid) {
-    if (uuid != null) _ctl.open(uuid);
+    if (uuid == null) return;
+    if (widget.offlineOnly && !_ctl.canReadLocally(uuid)) {
+      showIosToast(context, '这一话未下载，可从离线目录选择其他章节', dark: true);
+      return;
+    }
+    _ctl.open(uuid);
   }
 
   @override
@@ -264,6 +309,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
     final pages = c?.pages;
     final n = pages?.length ?? 0;
     final pad = MediaQuery.paddingOf(context);
+    final barInset = WindowLayout.readerBarInset(_window.width) - Space.x4;
     // 两条栏用缓存值排：沉浸态下 pad 是 0，用它会让栏在切换瞬间跳动。
     final top = _insetTop > 0 ? _insetTop : pad.top;
     final bottom = _insetBottom > 0 ? _insetBottom : pad.bottom;
@@ -291,11 +337,10 @@ class _IosReaderPageState extends State<IosReaderPage> {
                 child: child,
                 builder: (context, c) {
                   final v = animation.value;
-                  if (v >= 1) return c!;
                   final sigma = 2 * (1 - v) * (Motion.reduced(context) ? 0 : 1);
                   return Opacity(
                     opacity: v,
-                    child: sigma <= 0.01 ? c! : ImageFiltered(imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma), child: c),
+                    child: ImageFiltered(enabled: sigma > .01, imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma), child: c),
                   );
                 },
               ),
@@ -303,8 +348,8 @@ class _IosReaderPageState extends State<IosReaderPage> {
                 fit: StackFit.expand,
                 children: [
                   // 旧的在下、新的在上，淡入盖住淡出，中途不会露出背板色。
-                  for (final child in previous) child,
-                  ?current,
+                  for (final child in previous) IgnorePointer(key: child.key, child: TickerMode(enabled: false, child: child)),
+                  if (current != null) IgnorePointer(key: current.key, ignoring: false, child: TickerMode(enabled: true, child: current)),
                 ],
               ),
               child: KeyedSubtree(key: ValueKey(_mode), child: _readerBody()),
@@ -322,42 +367,49 @@ class _IosReaderPageState extends State<IosReaderPage> {
           // 顶部悬浮玻璃三件套（返回圆钮 + 居中标题/页码胶囊），仅页码变化时局部更新。
           Positioned(
             top: 0,
-            left: 0,
-            right: 0,
+            left: barInset,
+            right: barInset,
             child: ChromeReveal(
               visible: _chrome,
               dy: -12,
-              child: ValueListenableBuilder<int>(
-                valueListenable: _ctl.pageNotifier,
-                builder: (context, page, _) => ReaderTopBar(
-                  mangaTitle: widget.comic.name,
-                  chapterTitle: c?.name ?? '',
-                  pageLabel: n > 0 ? '${page + 1} / $n' : '',
-                  onBack: () => Navigator.pop(context),
-                  topInset: top,
+              child: BackdropGroup(
+                backdropKey: _chromeBackdrop,
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _ctl.pageNotifier,
+                  builder: (context, page, _) => ReaderTopBar(
+                    mangaTitle: widget.comic.name,
+                    chapterTitle: widget.offlineOnly ? '离线 · ${c?.name ?? ''}' : c?.name ?? '',
+                    pageLabel: n > 0 ? '${page + 1} / $n' : '',
+                    onBack: () => Navigator.pop(context),
+                    topInset: top,
+                  ),
                 ),
               ),
             ),
           ),
           // 底部悬浮玻璃控制台：面板展开时主动退场，与面板形成因果衔接
           Positioned(
-            left: 0,
-            right: 0,
+            left: barInset,
+            right: barInset,
             bottom: 0,
             child: ChromeReveal(
               visible: _chrome && !_sheetOpen,
               dy: 14,
-              child: ValueListenableBuilder<int>(
-                valueListenable: _ctl.pageNotifier,
-                builder: (context, page, _) => ReaderControlBar(
-                  onSettings: _showSettings,
-                  onCatalog: c == null ? () {} : () => _showCatalog(c),
-                  onPrevChapter: c?.chapter.prev == null ? null : () => _openChapter(c!.chapter.prev),
-                  onNextChapter: c?.chapter.next == null ? null : () => _openChapter(c!.chapter.next),
-                  currentPage: n == 0 ? 0 : page + 1,
-                  totalPages: n,
-                  onPageChange: (i) => _ctl.jumpTo(i),
-                  bottomInset: bottom,
+              child: BackdropGroup(
+                backdropKey: _chromeBackdrop,
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _ctl.pageNotifier,
+                  builder: (context, page, _) => ReaderControlBar(
+                    key: ObjectKey(c),
+                    onSettings: _showSettings,
+                    onCatalog: c == null ? () {} : () => _showCatalog(c),
+                    onPrevChapter: _ctl.previous == null ? null : () => _openChapter(_ctl.previous?.uuid),
+                    onNextChapter: _ctl.next == null ? null : () => _openChapter(_ctl.next?.uuid),
+                    currentPage: n == 0 ? 0 : page + 1,
+                    totalPages: n,
+                    onPageChange: (i) => _ctl.jumpTo(i),
+                    bottomInset: bottom,
+                  ),
                 ),
               ),
             ),
@@ -382,7 +434,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
             ),
           if (_tip)
             Positioned.fill(
-              child: _GestureTip(area: _prefs.mangaArea, vertical: _mode.isVertical, reversed: _mode.reversed, onTap: _closeTip),
+              child: _GestureTip(navigation: ReaderNavigation(area: _prefs.mangaArea, mode: _mode), onTap: _closeTip),
             ),
         ],
       ),
@@ -410,30 +462,36 @@ class _IosReaderPageState extends State<IosReaderPage> {
         child: Unavailable(
           dark: true,
           icon: 'wifiOff',
-          title: '这一话没有载入',
+          title: widget.offlineOnly ? '这一话无法离线阅读' : '这一话没有载入',
           message: _ctl.error!,
           actions: [
-            AccentButton(label: '重试', icon: 'refresh', onTap: () => _ctl.retry()),
+            if (widget.offlineOnly)
+              AccentButton(label: '离线目录', icon: 'list', onTap: () => _showCatalog(c))
+            else
+              AccentButton(label: '重试', icon: 'refresh', onTap: () => _ctl.retry()),
           ],
         ),
       );
     }
     if (c.locked || (c.pages?.isEmpty ?? true)) return _locked(c);
+    final mode = _mode;
     return ReaderView(
       controller: _ctl,
-      mode: _mode,
-      navigation: ReaderNavigation(area: _prefs.mangaArea, mode: _mode),
+      mode: mode,
+      fit: _fit,
+      navigation: ReaderNavigation(area: _prefs.mangaArea, mode: mode),
       onMenu: () => _setChrome(!_chrome),
-      pageBuilder: (context, page) => _imagePage(page),
+      pageBuilder: (context, page) => _imagePage(context, page, mode),
       transitionBuilder: (context, t) => ReaderTransition(
         transition: t,
+        offlineOnly: widget.offlineOnly,
         // 纵向阅读（含上下翻页）现在也走连续列表，过渡页必须有确定高度，
         // 所以这里传 stacked 而不是 continuous。
-        continuous: _mode.stacked,
+        continuous: mode.stacked,
         onRetry: (ch) => _ctl.retryChapter(ch),
         onCatalog: () => _showCatalog(c),
         onBackToChapter: () => _ctl.jumpTo(0),
-        onOpenChapter: (uuid) => _ctl.open(uuid),
+        onOpenChapter: _openChapter,
       ),
     );
   }
@@ -447,47 +505,77 @@ class _IosReaderPageState extends State<IosReaderPage> {
   /// [PageFit.original] 不能用 `BoxFit.none` 直接塞进铺满的容器：`none` 会把
   /// 图片按原始像素居中，小于屏幕时四周留空、大于屏幕时被裁掉。所以这里包一层
   /// `Align`，让它从顶部对齐、超出的部分由外层裁掉，滚动阅读才不会一段悬空。
-  Widget _imagePage(ReaderPage page) {
-    final url = imageUrlFor(page.url, saver: _saver);
+  Widget _imagePage(BuildContext context, ReaderPage page, ReadingMode mode) {
     final size = MediaQuery.sizeOf(context);
-    final applies = _fit.resolve(mode: _mode);
-    final width = size.width;
+    final applies = _fit.resolve(mode: mode);
+    final width = ReaderView.pageWidth(size.width, mode, _fit);
 
     // 铺满宽度的模式必须显式给宽度：图片还没到时先占住位置，加载完成不会顶一下。
     final fillsWidth = applies == PageFit.width;
     final placeholderHeight = fillsWidth ? width * 1.4 : null;
 
-    final memCacheWidth = _memCacheWidthFor(context);
+    final memCacheWidth = _memCacheWidthFor(context, mode);
 
-    Widget image = CachedNetworkImage(
-      key: ValueKey('$url#$_retry#${applies.name}'),
-      imageUrl: url,
-      httpHeaders: AppConfig.imageHeaders,
-      fit: applies.boxFit,
-      width: applies == PageFit.original ? null : (fillsWidth ? width : null),
-      memCacheWidth: memCacheWidth,
-      fadeInDuration: const Duration(milliseconds: 120),
-      progressIndicatorBuilder: (context, _, p) => SizedBox(
-        height: placeholderHeight,
-        child: Center(child: CupertinoActivityIndicator(color: ReaderPalette.muted)),
-      ),
-      errorWidget: (context, _, _) => SizedBox(
-        height: placeholderHeight,
-        child: Center(
-          child: TextAction(
-            label: '图片没有载入，点按重试',
-            color: ReaderPalette.text,
-            onTap: () {
-              CachedNetworkImage.evictFromCache(url);
-              setState(() {
-                _retry++;
-                _body = null;
-              });
-            },
+    Widget loading() => SizedBox(
+      height: placeholderHeight,
+      child: Center(child: CupertinoActivityIndicator(color: ReaderPalette.muted)),
+    );
+
+    final path = page.filePath;
+    Widget image;
+    if (path != null) {
+      image = Image.file(
+        File(path),
+        key: ValueKey(path),
+        fit: applies.boxFit,
+        width: fillsWidth ? width : null,
+        cacheWidth: memCacheWidth,
+        frameBuilder: (_, child, frame, _) => frame == null ? loading() : child,
+        errorBuilder: (_, _, _) {
+          _reportDamage(page);
+          return SizedBox(
+            height: placeholderHeight,
+            child: Center(
+              child: widget.offlineOnly
+                  ? Text('离线图片损坏\n请在「离线下载 → 任务」中重试', textAlign: TextAlign.center, style: TextStyle(color: ReaderPalette.muted, height: 1.6))
+                  : TextAction(
+                      label: '离线图片损坏，点按联网重试',
+                      color: ReaderPalette.text,
+                      onTap: () => identical(page.chapter, _ctl.current) ? _ctl.retry() : _ctl.retryChapter(page.chapter),
+                    ),
+            ),
+          );
+        },
+      );
+    } else {
+      final url = imageUrlFor(page.url, saver: _saver);
+      image = CachedNetworkImage(
+        key: ValueKey('$url#$_retry#${applies.name}'),
+        imageUrl: url,
+        httpHeaders: AppConfig.imageHeaders,
+        fit: applies.boxFit,
+        width: fillsWidth ? width : null,
+        memCacheWidth: memCacheWidth,
+        fadeInDuration: const Duration(milliseconds: 120),
+        progressIndicatorBuilder: (_, _, _) => loading(),
+        errorWidget: (_, _, _) => SizedBox(
+          height: placeholderHeight,
+          child: Center(
+            child: TextAction(
+              label: '图片没有载入，点按重试',
+              color: ReaderPalette.text,
+              onTap: () {
+                CachedNetworkImage.evictFromCache(url);
+                setState(() {
+                  _retry++;
+                  _body = null;
+                });
+              },
+            ),
           ),
         ),
-      ),
-    );
+      );
+    }
 
     if (applies == PageFit.original) {
       // 原始尺寸：从顶部居中，宽了由外层（ListView）裁掉两边，不做任何缩放。
@@ -497,6 +585,12 @@ class _IosReaderPageState extends State<IosReaderPage> {
     }
 
     return image;
+  }
+
+  void _reportDamage(ReaderPage page) {
+    unawaited(_ctl.reportDamage(page).catchError((Object _) {
+      if (mounted) showIosToast(context, '无法记录损坏页，请检查本地存储', dark: true);
+    }));
   }
 
   Widget _locked(ReaderChapter c) => Center(
@@ -598,7 +692,7 @@ class _IosReaderPageState extends State<IosReaderPage> {
           onArea: (v) => _prefs.mangaArea = v,
           onClose: () => Navigator.pop(sheet),
           saver: _prefs.mangaSaver,
-          onSaver: (v) => _prefs.mangaSaver = v,
+          onSaver: widget.offlineOnly ? null : (value) => _prefs.mangaSaver = value,
           brightness: _prefs.mangaBrightness,
           onBrightness: (v) => _prefs.mangaBrightness = v,
         ),
@@ -617,13 +711,14 @@ class _IosReaderPageState extends State<IosReaderPage> {
         scrim: kSheetScrimReader,
         (sheet) => _CatalogSheet(
           comic: widget.comic,
+          offlineOnly: widget.offlineOnly,
           group: c.chapter.groupPathWord.isEmpty ? widget.group : c.chapter.groupPathWord,
           current: c.chapter,
           page: _page,
           pageCount: c.pages?.length ?? 0,
           onPick: (uuid) {
             Navigator.pop(sheet);
-            _ctl.open(uuid);
+            _openChapter(uuid);
           },
         ),
       );
@@ -635,15 +730,10 @@ class _IosReaderPageState extends State<IosReaderPage> {
 
 /// 首次进入阅读器时的分区提示：用半透明色块画出「哪里翻页、哪里切控件」，
 /// 3 秒后自动淡出，点一下也能关。
-///
-/// 形状沿用了 PasteMangaX 的 `ReaderGestureTipsView`：上下分区画成一竖一横的 L 形，
-/// 左右分区画成三块竖条，颜色用绿=上一页、红=下一页，和那个项目的取色一致。
 class _GestureTip extends StatefulWidget {
-  const _GestureTip({required this.area, required this.vertical, required this.reversed, required this.onTap});
+  const _GestureTip({required this.navigation, required this.onTap});
 
-  final int area;
-  final bool vertical;
-  final bool reversed;
+  final ReaderNavigation navigation;
   final VoidCallback onTap;
 
   @override
@@ -665,16 +755,7 @@ class _GestureTipState extends State<_GestureTip> with SingleTickerProviderState
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final h = size.height;
-    final w = size.width;
-    // 0 关闭：没有分区，全部是「切换控件」。1 自适应：竖向用 L 形，横向用左右。
-    final area = widget.area == 1 ? (widget.vertical ? 3 : 2) : widget.area;
-    // 反向阅读时上一页/下一页的色块对调。
-    final prev = widget.reversed ? _next : _prev;
-    final next = widget.reversed ? _prev : _next;
-    // 「左 / 右」在反向阅读时互换。
-    final left = widget.reversed ? next : prev;
-    final right = widget.reversed ? prev : next;
+    final kindle = widget.navigation.preset == 5;
 
     return FadeTransition(
       opacity: _c,
@@ -684,41 +765,25 @@ class _GestureTipState extends State<_GestureTip> with SingleTickerProviderState
         child: Stack(
           children: [
             Positioned.fill(child: ColoredBox(color: const Color(0x59000000))),
-            // ── 分区色块：绿=上一页，红=下一页 ──
-            switch (area) {
-              // 关闭：不画分区，只留中间的说明。
-              0 => const SizedBox.shrink(),
-              // 左右三分：左 1/3 上一页，右 1/3 下一页，中间切换控件。
-              2 => Stack(children: [
-                  Positioned(top: 0, bottom: 0, left: 0, width: w / 3, child: ColoredBox(color: left)),
-                  Positioned(top: 0, bottom: 0, right: 0, width: w / 3, child: ColoredBox(color: right)),
-                ]),
-              // L 形：上 1/3、左中 上一页；下 1/3、右中 下一页。
-              3 => Stack(children: [
-                  Positioned(top: 0, left: 0, right: 0, height: h / 3, child: ColoredBox(color: prev)),
-                  Positioned(bottom: 0, left: 0, right: 0, height: h / 3, child: ColoredBox(color: next)),
-                  Positioned(top: 0, left: 0, width: 44, height: h / 3, child: ColoredBox(color: prev)),
-                ]),
-              // 边缘：两侧 1/3 下一页，中间底部 1/3 上一页。
-              4 => Stack(children: [
-                  Positioned(top: 0, bottom: 0, left: 0, width: w / 3, child: ColoredBox(color: left)),
-                  Positioned(top: 0, bottom: 0, right: 0, width: w / 3, child: ColoredBox(color: right)),
-                  Positioned(bottom: 0, left: w / 3, width: w / 3, height: h / 3, child: ColoredBox(color: prev)),
-                ]),
-              // Kindle：左侧 1/3 上一页，其余 2/3 下一页，顶部 1/3 切换控件（不画色块）。
-              _ => Stack(children: [
-                  Positioned(top: h / 3, bottom: 0, left: 0, width: w / 3, child: ColoredBox(color: left)),
-                  Positioned(top: h / 3, bottom: 0, left: w / 3, right: 0, child: ColoredBox(color: right)),
-                ]),
-            },
-            // ── 中间：切换控件 ──
+            for (final region in widget.navigation.regions)
+              Positioned(
+                top: region.bounds.top * size.height,
+                left: region.bounds.left * size.width,
+                width: region.bounds.width * size.width,
+                height: region.bounds.height * size.height,
+                child: ColoredBox(
+                  color: region.action == ReaderAction.forward ? _next : _prev,
+                  child: Center(child: _label(region.action == ReaderAction.forward ? '下一页' : '上一页')),
+                ),
+              ),
             Positioned.fill(
+              bottom: kindle ? size.height * 2 / 3 : 0,
               child: IgnorePointer(
                 child: Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('中间点按', style: TextStyle(fontSize: 13, color: Colors.white.withValues(alpha: .72))),
+                      Text(kindle ? '顶部点按' : '中间点按', style: TextStyle(fontSize: 13, color: Colors.white.withValues(alpha: .72))),
                       const SizedBox(height: 4),
                       const Text('显示 / 隐藏控件', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Colors.white)),
                     ],
@@ -726,8 +791,6 @@ class _GestureTipState extends State<_GestureTip> with SingleTickerProviderState
                 ),
               ),
             ),
-            // ── 分区文字：跟着上面画出的色块位置走 ──
-            ..._regionLabels(area, w, h, prev, next),
             Positioned(
               bottom: 44,
               left: 0,
@@ -744,37 +807,6 @@ class _GestureTipState extends State<_GestureTip> with SingleTickerProviderState
     );
   }
 
-  /// 各个分区方案下，「上一页 / 下一页」文字该摆在哪。
-  List<Widget> _regionLabels(int area, double w, double h, Color prev, Color next) {
-    Widget at({double? top, double? bottom, double? left, double? right, required String text}) => Positioned(
-          top: top,
-          bottom: bottom,
-          left: left,
-          right: right,
-          child: IgnorePointer(child: Center(child: _label(text))),
-        );
-    return switch (area) {
-      0 => const [],
-      2 => [
-          Positioned(top: 0, bottom: 0, left: 0, width: w / 3, child: Center(child: _label('上一页'))),
-          Positioned(top: 0, bottom: 0, right: 0, width: w / 3, child: Center(child: _label('下一页'))),
-        ],
-      3 => [
-          at(top: 96, left: 0, right: 0, text: '上一页'),
-          at(bottom: 110, left: 0, right: 0, text: '下一页'),
-        ],
-      4 => [
-          Positioned(top: 0, bottom: 0, left: 0, width: w / 3, child: Center(child: _label('下一页'))),
-          Positioned(top: 0, bottom: 0, right: 0, width: w / 3, child: Center(child: _label('下一页'))),
-          at(bottom: 150, left: 0, right: 0, text: '上一页'),
-        ],
-      _ => [
-          Positioned(top: h / 3, bottom: 0, left: 0, width: w / 3, child: Center(child: _label('上一页'))),
-          at(top: h * .55, left: 0, right: 0, text: '下一页'),
-        ],
-    };
-  }
-
   Widget _label(String t) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
         decoration: BoxDecoration(color: const Color(0x59000000), borderRadius: BorderRadius.circular(14)),
@@ -782,9 +814,53 @@ class _GestureTipState extends State<_GestureTip> with SingleTickerProviderState
       );
 }
 
+class _OfflineCatalog extends ChapterBrowser {
+  _OfflineCatalog(super.pathWord, String preferredGroup) {
+    final names = <String, String>{};
+    for (final item in DownloadStore.instance.readyFor(pathWord)) {
+      final chapter = item.chapter;
+      if (chapter.isLock || item.totalPages <= 0 || item.completedPages != item.totalPages) continue;
+      final key = chapter.groupPathWord.isEmpty ? 'default' : chapter.groupPathWord;
+      names[key] = item.groupName.isNotEmpty ? item.groupName : (key == 'default' ? '默认' : key);
+      (_chapters[key] ??= []).add(chapter);
+    }
+    for (final list in _chapters.values) {
+      list.sort((first, second) => first.index.compareTo(second.index));
+    }
+    groups = [
+      for (final entry in _chapters.entries)
+        ComicGroup(pathWord: entry.key, name: names[entry.key]!, count: entry.value.length),
+    ];
+    group = _chapters.containsKey(preferredGroup) ? preferredGroup : _chapters.keys.firstOrNull ?? 'default';
+  }
+
+  final _chapters = <String, List<Chapter>>{};
+
+  @override
+  List<(int, int)> get ranges => const [];
+
+  @override
+  List<Chapter> get items {
+    final list = _chapters[group] ?? const <Chapter>[];
+    return descending ? list.reversed.toList() : list;
+  }
+
+  @override
+  void selectGroup(String value) {
+    if (value == group || !_chapters.containsKey(value)) return;
+    group = value;
+    notifyListeners();
+  }
+
+  @override
+  void locate(int index, {String? inGroup}) {
+    if (inGroup != null) selectGroup(inGroup);
+  }
+}
+
 /// 阅读中的目录：深色面板，分组、条目区间、排序与定位。
 class _CatalogSheet extends StatefulWidget {
-  const _CatalogSheet({required this.comic, required this.group, required this.current, required this.page, required this.pageCount, required this.onPick});
+  const _CatalogSheet({required this.comic, required this.group, required this.current, required this.page, required this.pageCount, required this.onPick, required this.offlineOnly});
 
   final ComicBrief comic;
   final String group;
@@ -792,13 +868,14 @@ class _CatalogSheet extends StatefulWidget {
   final int page;
   final int pageCount;
   final ValueChanged<String> onPick;
+  final bool offlineOnly;
 
   @override
   State<_CatalogSheet> createState() => _CatalogSheetState();
 }
 
 class _CatalogSheetState extends State<_CatalogSheet> {
-  late final _browser = ChapterBrowser(widget.comic.pathWord)..init(preferGroup: widget.group, locateIndex: widget.current.index);
+  late final ChapterBrowser _browser;
   final _currentKey = GlobalKey();
   final _firstKey = GlobalKey();
   bool _located = false;
@@ -806,7 +883,11 @@ class _CatalogSheetState extends State<_CatalogSheet> {
   @override
   void initState() {
     super.initState();
+    _browser = widget.offlineOnly
+        ? _OfflineCatalog(widget.comic.pathWord, widget.group)
+        : (ChapterBrowser(widget.comic.pathWord)..init(preferGroup: widget.group, locateIndex: widget.current.index));
     _browser.addListener(_onBrowser);
+    _onBrowser();
   }
 
   void _onBrowser() {
@@ -879,7 +960,7 @@ class _CatalogSheetState extends State<_CatalogSheet> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('目录', style: TextStyle(fontSize: 16, height: 22 / 16, fontWeight: FontWeight.w600, letterSpacing: .015, color: ReaderPalette.text)),
+                                Text(widget.offlineOnly ? '离线目录' : '目录', style: TextStyle(fontSize: 16, height: 22 / 16, fontWeight: FontWeight.w600, letterSpacing: .015, color: ReaderPalette.text)),
                                 const SizedBox(height: 2),
                                 Text(widget.comic.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, height: 20 / 13, color: ReaderPalette.muted)),
                               ],
@@ -950,6 +1031,11 @@ class _CatalogSheetState extends State<_CatalogSheet> {
                             },
                           ),
                         ),
+                      ),
+                    if (widget.offlineOnly && items.isEmpty)
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(22, 24, 22, 32 + pad.bottom),
+                        child: Text('暂无可离线阅读的章节', style: TextStyle(color: ReaderPalette.muted)),
                       ),
                     Flexible(
                       fit: FlexFit.loose,

@@ -1,10 +1,12 @@
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../ios/ios_theme.dart';
 import 'icons.dart';
@@ -37,6 +39,10 @@ class ReaderTabDock extends StatefulWidget {
 
 class _ReaderTabDockState extends State<ReaderTabDock> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const _items = [('book', 'bookFill', '书架'), ('compass', 'compassFill', '发现'), ('person', 'personFill', '我的')];
+  static final _lightGlass = LiquidGlassSettings.ios27Light.copyWith(
+    shadow: const [BoxShadow(color: Color(0x18141A25), blurRadius: 14, offset: Offset(0, 5))],
+  );
+  static final _darkGlass = LiquidGlassSettings.ios27Dark.copyWith(glassColor: const Color(0x12FFFFFF), bodyShade: .52);
   final _focusNodes = List.generate(4, (_) => FocusNode());
   late final _motion = _DockMotion(this, widget.selectedIndex.toDouble());
   int? _pointer;
@@ -250,8 +256,82 @@ class _ReaderTabDockState extends State<ReaderTabDock> with SingleTickerProvider
     );
   }
 
+  Widget _surface(bool refract, Widget child) {
+    if (!refract) return Glass(radius: 32, child: child);
+    return AdaptiveGlass(
+      quality: GlassQuality.premium,
+      shape: const LiquidRoundedRectangle(borderRadius: 32),
+      settings: IosColors.isDark ? _darkGlass : _lightGlass,
+      child: child,
+    );
+  }
+
+  Widget _refraction(double lift) => Stack(
+    clipBehavior: Clip.none,
+    children: [
+      AnimatedGlassIndicator(
+        velocity: 0,
+        itemCount: 1,
+        alignment: Alignment.center,
+        expansion: EdgeInsets.zero,
+        thickness: lift,
+        quality: GlassQuality.premium,
+        indicatorColor: Colors.transparent,
+        isBackgroundIndicator: false,
+        paintBackground: false,
+        pinchStrength: .6,
+        settings: const LiquidGlassSettings(
+          thickness: 16,
+          refractiveIndex: 1.09,
+          lightIntensity: 1.25,
+          edgeAbsorption: .08,
+          shadow: [BoxShadow(color: Color(0x30000000), blurRadius: 9, offset: Offset(0, 3))],
+        ),
+      ),
+    ],
+  );
+
+  Widget _lens({required bool refract, bool foreground = false}) => Positioned(
+    left: 5,
+    top: 5,
+    bottom: 5,
+    width: _pitch,
+    child: IgnorePointer(
+      child: AnimatedBuilder(
+        animation: _motion,
+        builder: (context, _) {
+          final lift = _motion.lift.value.clamp(0.0, 1.0);
+          if (foreground && lift <= .05) return const SizedBox.shrink();
+          final shape = _motion.jelly.value.clamp(-.075, .12);
+          final tint = IosColors.isDark ? const Color(0x1FFFFFFF) : const Color(0x14161923);
+          return Transform.translate(
+            offset: Offset(_motion.lens.value * _pitch + _motion.edge.value, 0),
+            child: Transform.scale(
+              scaleX: (1 + .14 * lift) * (1 + shape),
+              scaleY: (1 + .23 * lift) * (1 - shape * .8),
+              child: foreground
+                  ? _refraction(lift)
+                  : DecoratedBox(
+                      key: const ValueKey('tab-dock-lens'),
+                      decoration: ShapeDecoration(
+                        color: refract ? tint.withValues(alpha: tint.a * (1 - lift)) : tint,
+                        shape: const StadiumBorder(),
+                      ),
+                    ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) {
+    final refract = ImageFilter.isShaderFilterSupported && !GlassScope.reduced(context);
+    return GlassBackdropGroup(enabled: refract, child: _dock(refract));
+  }
+
+  Widget _dock(bool refract) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 18),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -288,53 +368,18 @@ class _ReaderTabDockState extends State<ReaderTabDock> with SingleTickerProvider
                     children: [
                       AnimatedBuilder(
                         animation: _motion,
-                        child: const IgnorePointer(child: Glass(radius: 32, child: SizedBox.expand())),
+                        child: IgnorePointer(child: _surface(refract, const SizedBox.expand())),
                         builder: (context, child) => Transform.translate(
                           offset: Offset(_motion.edge.value, 0),
                           child: Transform.scale(scaleX: 1 + .018 * _motion.swell.value, scaleY: 1 + .025 * _motion.swell.value, child: child),
                         ),
                       ),
-                      Positioned(
-                        left: 5,
-                        top: 5,
-                        bottom: 5,
-                        width: _pitch,
-                        child: AnimatedBuilder(
-                          animation: _motion,
-                          child: IgnorePointer(
-                            child: DecoratedBox(
-                              key: const ValueKey('tab-dock-lens'),
-                              decoration: BoxDecoration(
-                                color: IosColors.isDark ? const Color(0x22FFFFFF) : const Color(0xCCFFFFFF),
-                                borderRadius: BorderRadius.circular(27),
-                                border: Border.all(
-                                  color: IosColors.isDark ? const Color(0x26FFFFFF) : const Color(0x14000000),
-                                  width: .6,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: IosColors.isDark ? const Color(0x40000000) : const Color(0x14141518),
-                                    blurRadius: 10,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          builder: (context, child) {
-                            final lift = _motion.lift.value.clamp(0.0, 1.15);
-                            final shape = _motion.jelly.value.clamp(-.075, .12);
-                            return Transform.translate(
-                              offset: Offset(_motion.lens.value * _pitch + _motion.edge.value, 0),
-                              child: Transform.scale(scaleX: (1 + .09 * lift) * (1 + shape), scaleY: (1 + .1 * lift) * (1 - shape * .8), child: child),
-                            );
-                          },
-                        ),
-                      ),
+                      _lens(refract: refract),
                       Padding(
                         padding: const EdgeInsets.all(5),
                         child: Row(children: [for (var index = 0; index < 3; index++) _item(index)]),
                       ),
+                      if (refract && !_reduced) _lens(refract: refract, foreground: true),
                     ],
                   ),
                 );
@@ -362,11 +407,9 @@ class _ReaderTabDockState extends State<ReaderTabDock> with SingleTickerProvider
                 onTapCancel: _motion.releaseSearch,
                 child: AnimatedBuilder(
                   animation: _motion,
-                  child: Glass(
-                    radius: 32,
-                    child: Center(
-                      child: AppIcon('search', key: widget.searchKey, size: 25, color: IosColors.ink, stroke: 1.8),
-                    ),
+                  child: _surface(
+                    refract,
+                    Center(child: AppIcon('search', key: widget.searchKey, size: 25, color: IosColors.ink, stroke: 1.8)),
                   ),
                   builder: (context, child) => Transform.scale(scale: 1 + .065 * _motion.search.value, child: child),
                 ),
@@ -510,6 +553,7 @@ class _DockMotion extends ChangeNotifier {
       _searchRelease = false;
     }
     if (!_releasePending && !_searchRelease && _springs.every((spring) => spring.settled)) {
+      jelly.target = 0;
       for (final spring in _springs) {
         spring.snap(spring.target);
       }

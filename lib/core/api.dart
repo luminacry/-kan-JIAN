@@ -129,7 +129,7 @@ class MangaApi {
 
   /// 选路：按 [RouteSelector.candidates] 的顺序尝试。网络失败换下一台（该台冷却
   /// 60 秒）；`results == null` 是请求头/版本被判不合格，换主机也没用，直接报错。
-  Future<Map<String, dynamic>> _get(String path, [Map<String, Object?> query = const {}, String? token]) async {
+  Future<Map<String, dynamic>> _get(String path, [Map<String, Object?> query = const {}, String? token, CancelToken? cancel]) async {
     final params = {...query, 'platform': 3, 'region': 0};
     final options = token == null ? null : Options(headers: {'authorization': 'Token $token'});
     final selector = RouteSelector.instance;
@@ -141,7 +141,7 @@ class MangaApi {
       final sw = Stopwatch()..start();
       lastHost = host;
       try {
-        final res = await _dio.get<Object>('$host$path', queryParameters: params, options: options);
+        final res = await _dio.get<Object>('$host$path', queryParameters: params, options: options, cancelToken: cancel);
         final body = res.data is String ? jsonDecode(res.data as String) : res.data;
         if (body is Map && body['results'] is Map) {
           selector.reportSuccess(host, sw.elapsedMilliseconds);
@@ -155,6 +155,7 @@ class MangaApi {
         lastError.value = ApiDiagnosis(host: Uri.parse(host).host, message: failure.message, at: DateTime.now());
         throw failure;
       } on DioException catch (e) {
+        if (CancelToken.isCancel(e)) rethrow;
         // 带凭证的请求被判 401：凭证失效，不是这台主机的网络问题，不冷却它。
         if (token != null && e.response?.statusCode == 401) {
           authRejected = true;
@@ -257,8 +258,8 @@ class MangaApi {
         Chapter.fromJson,
       );
 
-  Future<ChapterContent> chapter(String pathWord, String uuid) async =>
-      ChapterContent.fromJson(await _get('/api/v3/comic/$pathWord/chapter/$uuid'));
+  Future<ChapterContent> chapter(String pathWord, String uuid, {CancelToken? cancel}) async =>
+      ChapterContent.fromJson(await _get('/api/v3/comic/$pathWord/chapter/$uuid', const {}, null, cancel));
 
   /// 账号登录（参考 `caolib/kira`）：
   /// 1. 优先走拷贝漫画官网通道 `POST {copy4000/copy5000}/api/kb/web/login`

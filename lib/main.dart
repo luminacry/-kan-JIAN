@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import 'core/account.dart';
 import 'core/api.dart';
+import 'core/downloads.dart';
 import 'core/store.dart';
 import 'core/wenku.dart';
 import 'core/wenku_web.dart';
@@ -21,14 +23,12 @@ Future<void> main() async {
   applyNetworkProxy(ReaderPrefs.instance.proxy);
   // 先发出测速请求，不阻塞首帧；请求会等它算完再挑线路。
   MangaApi.instance.warmUp().ignore();
-  // 界面按竖屏手机设计；内容画到系统栏后面，悬浮标签栏自己避让手势条。
-  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  await Future.wait([IosApp.syncOrientation(), DownloadStore.instance.initialize()]);
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  // 预热 Liquid Glass 着色器：只做磁盘到内存的读取，不阻塞首帧。
-  // 只有 iOS 用液体玻璃，安卓走毛玻璃，不需要预载着色器。
-  if (Platform.isIOS) await LiquidGlassWidgets.initialize();
-  // 边栏的渐进模糊是同一个库里的独立 shader，两端都在用（顶栏、标签栏），
-  // 不预载的话首帧会先退化成均匀模糊、下一帧才变成渐变。
-  await ProgressiveBlur.preload();
+  if (Platform.isIOS || ImageFilter.isShaderFilterSupported) {
+    await LiquidGlassWidgets.initialize();
+  } else {
+    await ProgressiveBlur.preload();
+  }
   runApp(const IosApp());
 }

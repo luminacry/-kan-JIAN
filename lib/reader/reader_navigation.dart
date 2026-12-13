@@ -1,4 +1,4 @@
-import 'dart:ui' show Offset;
+import 'dart:ui' show Offset, Rect;
 
 import 'reading_mode.dart';
 
@@ -43,7 +43,8 @@ class ReaderNavigation {
     this.invertVertical = false,
   });
 
-  /// 分区方案：0 关闭，1 自适应，2 左右，3 L 形，4 边缘，5 Kindle 式。
+  static const areaNames = ['关闭', '自适应', '左右', '上下', '边缘', 'Kindle'];
+
   final int area;
   final ReadingMode mode;
   final bool invertHorizontal;
@@ -51,9 +52,15 @@ class ReaderNavigation {
 
   bool get _reversed => mode.reversed;
 
-  /// 自适应：竖向阅读（上下翻页 / 条漫）用 L 形，横向用左右。
+  int get preset => area == 1 ? (mode.isVertical ? 3 : 2) : area;
+
+  Iterable<({Rect bounds, ReaderAction action})> get regions sync* {
+    for (final zone in _zones) {
+      yield (bounds: Rect.fromLTRB(zone.left, zone.top, zone.right, zone.bottom), action: _actionOf(zone.type));
+    }
+  }
+
   List<_Zone> get _zones {
-    final preset = area == 1 ? (mode.isVertical ? 3 : 2) : area;
     final zones = switch (preset) {
       // 关闭：全部区域都是「切换控件」。
       0 => const <_Zone>[],
@@ -85,8 +92,9 @@ class ReaderNavigation {
         ],
       _ => const <_Zone>[],
     };
-    if (!invertHorizontal && !invertVertical) return zones;
-    return [for (final z in zones) z.mirror(horizontal: invertHorizontal, vertical: invertVertical)];
+    final mirrorVertical = invertVertical != (preset == 3 && mode.isVertical && mode.reversed);
+    if (!invertHorizontal && !mirrorVertical) return zones;
+    return [for (final zone in zones) zone.mirror(horizontal: invertHorizontal, vertical: mirrorVertical)];
   }
 
   /// 命中 [p]（0–1 归一化坐标）对应的动作；没有命中任何分区就是切换控件。

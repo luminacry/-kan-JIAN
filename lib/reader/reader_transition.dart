@@ -21,6 +21,7 @@ class ReaderTransition extends StatelessWidget {
     this.onCatalog,
     this.onBackToChapter,
     this.continuous = false,
+    this.offlineOnly = false,
   });
 
   final ChapterTransition transition;
@@ -36,6 +37,9 @@ class ReaderTransition extends StatelessWidget {
 
   /// 条漫里用（上下留白更大）。
   final bool continuous;
+  final bool offlineOnly;
+
+  String get _direction => transition is PrevTransition ? '上一话' : '下一话';
 
   @override
   Widget build(BuildContext context) {
@@ -47,7 +51,7 @@ class ReaderTransition extends StatelessWidget {
       children = _end();
     } else if (to.state == ChapterState.loading) {
       children = _loading(to);
-    } else if (to.state == ChapterState.error) {
+    } else if (to.state == ChapterState.error || to.locked) {
       children = _error(to);
     } else {
       // 已载入 / 还没开始载入：普通过渡，条漫里会短暂滚过。
@@ -101,7 +105,7 @@ class ReaderTransition extends StatelessWidget {
       const SizedBox(height: 10),
       Text('本话 ${from.pages?.length ?? 0} 页', style: const TextStyle(fontSize: 13, color: IosColors.dMuted)),
       const SizedBox(height: 4),
-      const Text('已经是最新一话', style: TextStyle(fontSize: 15, color: IosColors.dMuted)),
+      Text(offlineOnly ? '已读到离线目录末尾' : '已经是最新一话', style: const TextStyle(fontSize: 15, color: IosColors.dMuted)),
       const SizedBox(height: 26),
       _capsule(),
     ];
@@ -137,7 +141,7 @@ class ReaderTransition extends StatelessWidget {
   List<Widget> _loading(ReaderChapter to) => [
         const CupertinoActivityIndicator(color: IosColors.dMuted, radius: 12),
         const SizedBox(height: 14),
-        const Text('正在载入下一话', style: TextStyle(fontSize: 15, color: IosColors.dMuted)),
+        Text('正在载入$_direction', style: const TextStyle(fontSize: 15, color: IosColors.dMuted)),
         if (to.name.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(to.name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: IosColors.dInk)),
@@ -146,30 +150,36 @@ class ReaderTransition extends StatelessWidget {
 
   /// 下一话载入失败。
   List<Widget> _error(ReaderChapter to) => [
-        const Text('下一话没有载入', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: IosColors.dInk)),
+        Text(
+          to.locked ? '$_direction需要会员' : offlineOnly ? '$_direction未下载' : '$_direction没有载入',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: IosColors.dInk),
+        ),
         const SizedBox(height: 8),
         Text(
-          to.error ?? '',
+          to.locked ? '可从目录选择其他章节。' : to.error ?? '',
           maxLines: 3,
           textAlign: TextAlign.center,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 13, color: IosColors.dMuted),
         ),
         const SizedBox(height: 20),
-        Pressable(
-          onTap: () => onRetry?.call(to),
-          child: Container(
-            height: 44,
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            decoration: BoxDecoration(
-              color: const Color(0x1FFFFFFF),
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: const Color(0x33FFFFFF)),
+        if (offlineOnly || to.locked)
+          _capsule()
+        else
+          Pressable(
+            onTap: () => onRetry?.call(to),
+            child: Container(
+              height: 44,
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              decoration: BoxDecoration(
+                color: const Color(0x1FFFFFFF),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: const Color(0x33FFFFFF)),
+              ),
+              child: const Text('重试', style: TextStyle(fontSize: 15, color: IosColors.dInk)),
             ),
-            child: const Text('重试', style: TextStyle(fontSize: 15, color: IosColors.dInk)),
           ),
-        ),
       ];
 
   /// 普通过渡：只说清接下来是哪一话。

@@ -2,12 +2,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/reader_metrics.dart';
 import '../core/store.dart';
 import '../data/sample_novel.dart';
 import '../ui/icons.dart';
 import '../ui/motion.dart';
 import '../ui/novel_body.dart';
 import '../ui/novel_pages.dart';
+import '../ui/tokens.dart' show WindowLayout;
 import 'ios_catalog.dart';
 import 'ios_theme.dart';
 
@@ -57,6 +59,7 @@ class _IosNovelPageState extends State<IosNovelPage> {
   @override
   void initState() {
     super.initState();
+    ReaderMetrics.enter();
     final e = _store.entry(SampleNovel.id);
     final saved = int.tryParse(e?.chapterUuid?.replaceFirst('c', '') ?? '');
     if (saved != null && saved < SampleNovel.chapters.length) {
@@ -67,6 +70,7 @@ class _IosNovelPageState extends State<IosNovelPage> {
 
   @override
   void dispose() {
+    ReaderMetrics.exit();
     _p.flush();
     _store.flush();
     SystemChrome.setSystemUIOverlayStyle(pageChrome);
@@ -125,6 +129,7 @@ class _IosNovelPageState extends State<IosNovelPage> {
       final style = _bodyStyle(_p, paper);
       final top = MediaQuery.paddingOf(context).top;
       final bottom = MediaQuery.paddingOf(context).bottom;
+      final barInset = WindowLayout.readerBarInset(MediaQuery.sizeOf(context).width);
       final marked = _p.isBookmarked(SampleNovel.id, _chapter);
       return PopScope(
         onPopInvokedWithResult: (_, _) => _save(),
@@ -147,7 +152,12 @@ class _IosNovelPageState extends State<IosNovelPage> {
                   padding: EdgeInsets.fromLTRB(28, top + 70, 28, bottom + 96),
                   initialProgress: _progress,
                   onProgress: (p, n, v) {
-                    if (p == _page && n == _pages) return;
+                    if (p == _page && n == _pages) {
+                      if (_progress == v) return;
+                      _progress = v;
+                      _save();
+                      return;
+                    }
                     setState(() {
                       _page = p;
                       _pages = n;
@@ -225,8 +235,8 @@ class _IosNovelPageState extends State<IosNovelPage> {
                 ),
               ),
               Positioned(
-                left: 16,
-                right: 16,
+                left: barInset,
+                right: barInset,
                 bottom: (bottom > 0 ? bottom - 4 : 16),
                 child: ChromeReveal(
                   visible: _chrome,

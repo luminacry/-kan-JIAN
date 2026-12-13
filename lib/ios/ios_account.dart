@@ -20,7 +20,9 @@ String _ago(DateTime t) {
 
 /// 账号同步：登录拷贝漫画账号，把源站书架和浏览历史合并到本地。
 class IosAccountPage extends StatefulWidget {
-  const IosAccountPage({super.key});
+  const IosAccountPage({super.key, this.returnAfterLogin = false});
+
+  final bool returnAfterLogin;
 
   @override
   State<IosAccountPage> createState() => _IosAccountPageState();
@@ -53,8 +55,7 @@ class _IosAccountPageState extends State<IosAccountPage> {
     FocusScope.of(context).unfocus();
     try {
       await _account.login(_user.text, _pass.text);
-      _pass.clear();
-      if (mounted) showIosToast(context, _account.error == null ? '已登录并同步' : '已登录，同步失败：${_account.error}');
+      _finishLogin();
     } on ApiException catch (e) {
       if (mounted) showIosToast(context, e.message);
     }
@@ -64,10 +65,18 @@ class _IosAccountPageState extends State<IosAccountPage> {
     final ok = await Navigator.of(context).push<bool>(
       appRoute<bool>((_) => IosCopyWebLoginPage(initialUsername: _user.text)),
     );
-    if (ok == true && mounted) {
-      _pass.clear();
-      showIosToast(context, _account.error == null ? '已登录并同步' : '已登录，同步失败：${_account.error}');
+    if (ok == true) _finishLogin();
+  }
+
+  void _finishLogin() {
+    if (!mounted) return;
+    _pass.clear();
+    if (!_account.loggedIn) return;
+    if (widget.returnAfterLogin && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.pop(context, true);
+      return;
     }
+    showIosToast(context, _account.error == null ? '已登录并同步' : '已登录，同步失败：${_account.error}');
   }
 
   Future<void> _sync() async {
@@ -81,7 +90,7 @@ class _IosAccountPageState extends State<IosAccountPage> {
     final ok = await showAppConfirm(
       context,
       title: '退出登录？',
-      message: '只删除本机保存的登录凭证。已经同步到书架的作品和阅读位置会保留。',
+      message: '未完成的下载将暂停。已下载的章节仍可离线阅读，书架和阅读进度会保留。',
       confirm: '退出',
       destructive: true,
     );

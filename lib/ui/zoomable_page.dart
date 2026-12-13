@@ -1,11 +1,11 @@
+import 'package:flutter/gestures.dart' show DeviceGestureSettings;
 import 'package:flutter/material.dart';
 
 /// 单页：双击放大/还原，捏合缩放；未放大时不拦截左右翻页。
 class ZoomablePage extends StatefulWidget {
-  const ZoomablePage({super.key, required this.child, required this.onTapUp});
+  const ZoomablePage({super.key, required this.child});
 
   final Widget child;
-  final GestureTapUpCallback onTapUp;
 
   @override
   State<ZoomablePage> createState() => _ZoomablePageState();
@@ -17,6 +17,17 @@ class _ZoomablePageState extends State<ZoomablePage> with SingleTickerProviderSt
   Animation<Matrix4>? _tween;
   Offset _doubleTapAt = Offset.zero;
   bool _zoomed = false;
+  final _pointers = <int>{};
+
+  void _onPointer(PointerEvent event) {
+    final multiple = _pointers.length > 1;
+    if (event is PointerDownEvent) {
+      _pointers.add(event.pointer);
+    } else {
+      _pointers.remove(event.pointer);
+    }
+    if (multiple != (_pointers.length > 1)) setState(() {});
+  }
 
   @override
   void initState() {
@@ -52,15 +63,25 @@ class _ZoomablePageState extends State<ZoomablePage> with SingleTickerProviderSt
 
   @override
   Widget build(BuildContext context) => GestureDetector(
-        onTapUp: widget.onTapUp,
         onDoubleTapDown: (d) => _doubleTapAt = d.localPosition,
         onDoubleTap: _toggleZoom,
-        child: InteractiveViewer(
-          transformationController: _t,
-          minScale: 1,
-          maxScale: 4,
-          panEnabled: _zoomed,
-          child: SizedBox.expand(child: widget.child),
+        child: Listener(
+          onPointerDown: _onPointer,
+          onPointerUp: _onPointer,
+          onPointerCancel: _onPointer,
+          child: MediaQuery(
+            // panEnabled 只控制平移效果，缩放识别器仍会抢走快速单指滑动。
+            data: MediaQuery.of(context).copyWith(
+              gestureSettings: DeviceGestureSettings(touchSlop: _zoomed || _pointers.length > 1 ? 1 : double.infinity),
+            ),
+            child: InteractiveViewer(
+              transformationController: _t,
+              minScale: 1,
+              maxScale: 4,
+              panEnabled: _zoomed,
+              child: SizedBox.expand(child: widget.child),
+            ),
+          ),
         ),
       );
 }

@@ -91,6 +91,32 @@ void main() {
     expect(find.text('probe'), findsNothing);
   });
 
+  testWidgets('面板：宽屏居中，缩窗铺满，保留原面板状态', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.reset);
+    var inits = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => TextButton(
+          onPressed: () => showAppSheet<void>(context, (_) => SizedBox(
+            height: 300,
+            width: double.infinity,
+            child: _Probe(onInit: () => inits++),
+          )),
+          child: const Text('go'),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('go'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(_Probe)), const Rect.fromLTWH(320, 500, 640, 300));
+    tester.view.physicalSize = const Size(417, 800);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(_Probe)), const Rect.fromLTWH(0, 500, 417, 300));
+    expect(inits, 1);
+  });
+
   testWidgets('首次进入动画结束后不重新挂载', (t) async {
     var inits = 0;
     await t.pumpWidget(MaterialApp(home: FadeSlideIn(delayMs: 45, child: _Probe(onInit: () => inits++))));

@@ -38,11 +38,11 @@ class IosColors {
 
   /// 底部液态玻璃 Dock 激活态强调蓝（参考 Nemu / iOS HIG）。
   /// 仅用于底栏激活图标与标签，全页内容层严格保持纯黑白灰。
-  static Color get dockAccent => isDark ? const Color(0xFF6C92FF) : const Color(0xFF0066E6);
+  static Color get dockAccent => isDark ? const Color(0xFF83ABFF) : const Color(0xFF0066E6);
 
   /// 需要在深色块（例如封面上的角标）上写字时用它。
   static Color get accentSoft => faint;
-  static Color get tab => isDark ? dMuted : const Color(0xFF5A5B62);
+  static Color get tab => isDark ? const Color(0xFFD6D7DE) : const Color(0xFF5A5B62);
 
   /// 实心按钮上的文字：浅色模式黑底白字，深色模式白底黑字。
   static Color get onAccent => isDark ? const Color(0xFF16171A) : const Color(0xFFFFFFFF);
@@ -125,13 +125,7 @@ class GlassScope extends InheritedNotifier<ValueNotifier<bool>> {
 
 /// 玻璃材质：iOS 用 Liquid Glass（着色器折射），安卓用毛玻璃；减少透明度时都退回实底。
 ///
-/// 只用于导航、工具和暂态面板，内容层保持实底。全 App 的玻璃都走这一个组件
-/// （标签栏、浮动按钮、底部面板、阅读工具条），所以换材质只需要改这里。
-///
-/// **两端分开**：iOS 走 `liquid_glass_widgets` 的 [AdaptiveGlass]（Impeller 着色器，
-/// 有折射、色散和高光）；安卓没有 Impeller 那套 `toImageSync` 背景抓取，库在安卓上
-/// 只剩 2D 轻量路径或纯模糊，观感反而不如原来的毛玻璃，所以安卓保留
-/// `BackdropFilter` + 半透明填充 + 细亮边的老实现。
+/// 通用浮动按钮、面板和阅读工具条使用此材质。底部标签栏单独按渲染能力启用折射。
 ///
 /// iOS 上**必须显式选 `premium` 档**：库的默认值是 `standard`，走的是 2D 轻量着色器，
 /// 只有模糊和高光，没有真正的折射——看上去和毛玻璃没区别。
@@ -185,7 +179,7 @@ class Glass extends StatelessWidget {
         ),
         child: ClipRRect(
           borderRadius: r,
-          child: BackdropFilter(
+          child: BackdropFilter.grouped(
             filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
             child: Container(
               padding: padding,

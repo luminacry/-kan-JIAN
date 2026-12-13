@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -8,14 +9,17 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/account.dart';
 import '../core/api.dart';
 import '../core/config.dart';
+import '../core/reader_metrics.dart';
 import '../core/store.dart';
 import '../core/update_service.dart';
 import '../ui/format.dart' show formatBytes;
 import '../ui/icons.dart';
 import '../ui/motion.dart';
 import '../ui/tokens.dart' show Dock, Space;
+import '../ui/widgets.dart' show ContentLane;
 import 'ios_account.dart';
 import 'ios_app.dart';
+import 'ios_downloads.dart';
 import 'ios_settings.dart';
 import 'ios_source.dart';
 import 'ios_theme.dart';
@@ -100,15 +104,24 @@ class _IosMinePageState extends State<IosMinePage> {
 
   void _open(Widget page) => Navigator.of(context).push(appRoute<void>((_) => page));
 
+  Future<void> _showMetrics() async {
+    final report = ReaderMetrics.report();
+    final copy = await showAppConfirm(context, title: '阅读性能 · 本次运行', message: report, confirm: '复制报告', cancel: '关闭');
+    if (!copy) return;
+    await Clipboard.setData(ClipboardData(text: report));
+    if (mounted) showIosToast(context, '已复制性能报告');
+  }
+
   @override
   Widget build(BuildContext context) {
-    return ListView(
+    return ContentLane(child: ListView(
       physics: const BouncingScrollPhysics(),
       padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top, bottom: Dock.clearance(context)),
       children: [
         const LargeTitle('我的'),
         _syncCard(),
         InsetGroup(children: [
+          const IosDownloadsRow(),
           IosRow(icon: 'book', title: '阅读器', subtitle: '翻页方式、手势分区、画质、小说排版', onTap: () => _open(const IosReadingSettingsPage())),
           IosRow(
             icon: 'database',
@@ -139,10 +152,11 @@ class _IosMinePageState extends State<IosMinePage> {
           ),
         ]),
         InsetGroup(children: [
+          if (readerDiagnostics) IosRow(icon: 'history', title: '阅读性能', onTap: _showMetrics),
           IosRow(icon: 'info', title: '关于 栞间', onTap: () => _open(const IosAboutPage())),
         ]),
       ],
-    );
+    ));
   }
 
   /// 云同步卡：登录拷贝漫画账号，书架与阅读进度在设备间同步。
@@ -266,7 +280,7 @@ class _IosDataPageState extends State<IosDataPage> {
     return SettingsPage(title: '数据管理', children: [
       InsetGroup(
         title: '存储',
-        footer: '图片缓存只保存看过的页面，随时可以清；清掉不影响书架和阅读进度。',
+        footer: '清理图片缓存只会移除浏览时的临时图片，不会删除已下载章节，也不影响书架和阅读进度。',
         children: [
           IosRow(
             icon: 'database',

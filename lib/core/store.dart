@@ -1,13 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'config.dart';
 import 'models.dart';
+import 'reader_metrics.dart';
 
 late SharedPreferences _prefs;
+
+void _writeJson(String key, Object data) {
+  final value = readerDiagnostics ? ReaderMetric.encode.measure(() => jsonEncode(data)) : jsonEncode(data);
+  if (readerDiagnostics) ReaderMetrics.addPayload(value);
+  ReaderMetric.save.track(() => _prefs.setString(key, value));
+}
 
 Future<void> initStores() async {
   _prefs = await SharedPreferences.getInstance();
@@ -154,6 +162,7 @@ class LibraryStore extends ChangeNotifier {
   static final instance = LibraryStore._();
 
   static const _kShelf = 'shelf.v1';
+  static const _kResume = 'shelf.resume.v1';
   static const _kRead = 'read.v1';
 
   final _entries = <String, ShelfEntry>{};
@@ -164,6 +173,8 @@ class LibraryStore extends ChangeNotifier {
   Timer? _shelfTimer;
   Timer? _readTimer;
   bool _shelfDirty = false;
+  bool _snapshotDirty = false;
+  String? _resumeId;
   bool _readDirty = false;
 
   void _load() {
@@ -172,6 +183,8 @@ class LibraryStore extends ChangeNotifier {
     _shelfTimer = null;
     _readTimer = null;
     _shelfDirty = false;
+    _snapshotDirty = false;
+    _resumeId = null;
     _readDirty = false;
     _entries.clear();
     _read.clear();
@@ -182,14 +195,35 @@ class LibraryStore extends ChangeNotifier {
         _entries[entry.id] = entry;
       }
     }
+    final resume = _prefs.getString(_kResume);
+    if (resume != null) _restoreResume(resume);
     final read = _prefs.getString(_kRead);
     if (read != null) {
       (jsonDecode(read) as Map).forEach((k, v) => _read[k as String] = Set<String>.from(v as List));
     }
   }
 
-  void _save({bool shelf = true, bool read = false}) {
-    if (shelf) _shelfDirty = true;
+  void _restoreResume(String raw) {
+    try {
+      final latest = ShelfEntry.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      final base = _entries[latest.id];
+      if (base != null && latest.updatedAt > base.updatedAt) {
+        _entries[latest.id] = latest;
+        _resumeId = latest.id;
+      }
+    } on Object {
+      _prefs.remove(_kResume);
+    }
+  }
+
+  void _save({bool shelf = true, bool read = false, String? positionId}) {
+    if (shelf) {
+      _shelfDirty = true;
+      if (positionId == null || (_resumeId != null && _resumeId != positionId)) {
+        _snapshotDirty = true;
+      }
+      _resumeId = positionId;
+    }
     if (read) _readDirty = true;
     notifyListeners();
     if (!debounce) {
@@ -211,7 +245,14 @@ class LibraryStore extends ChangeNotifier {
     _shelfTimer = null;
     if (!_shelfDirty) return;
     _shelfDirty = false;
-    _prefs.setString(_kShelf, jsonEncode([for (final e in _entries.values) e.toJson()]));
+    if (!_snapshotDirty && _resumeId != null) {
+      _writeJson(_kResume, _entries[_resumeId]!.toJson());
+      return;
+    }
+    _snapshotDirty = false;
+    _resumeId = null;
+    _writeJson(_kShelf, [for (final e in _entries.values) e.toJson()]);
+    if (_prefs.containsKey(_kResume)) _prefs.remove(_kResume);
   }
 
   void _flushRead() {
@@ -219,7 +260,7 @@ class LibraryStore extends ChangeNotifier {
     _readTimer = null;
     if (!_readDirty) return;
     _readDirty = false;
-    _prefs.setString(_kRead, jsonEncode({for (final e in _read.entries) e.key: e.value.toList()}));
+    _writeJson(_kRead, {for (final e in _read.entries) e.key: e.value.toList()});
   }
 
   /// 立刻落盘（退出阅读器、切后台时调用）。
@@ -302,7 +343,8 @@ class LibraryStore extends ChangeNotifier {
     int pageCount = 0,
     required double progress,
   }) {
-    final e = _entries[id] ?? create();
+    final existing = _entries[id];
+    final e = existing ?? create();
     e
       ..chapterUuid = chapterUuid
       ..chapterName = chapterName
@@ -311,10 +353,10 @@ class LibraryStore extends ChangeNotifier {
       ..page = page
       ..pageCount = pageCount
       ..progress = progress.clamp(0, 1)
-      ..updatedAt = DateTime.now().millisecondsSinceEpoch;
+      ..updatedAt = max(DateTime.now().millisecondsSinceEpoch, e.updatedAt + 1);
     if (e.latestCount > 0) e.seenCount = e.latestCount;
     _entries[id] = e;
-    _save();
+    _save(positionId: existing?.id);
   }
 
   /// 合并源站书架：都记为追更。本地已有的作品保留阅读位置；新作品排在最近阅读之后，
@@ -484,6 +526,9 @@ class ReaderPrefs extends ChangeNotifier {
   final mangaBrightnessNotifier = ValueNotifier<double>(defaults['mangaBrightness']! as double);
 
   void _load() {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    _dirty = false;
     _v
       ..clear()
       ..addAll(defaults);
@@ -508,6 +553,7 @@ class ReaderPrefs extends ChangeNotifier {
   /// 再走平台通道写盘，主线程会被写盘啃掉——这就是「亮度滑一下很卡」。
   /// 现在内存里立刻生效、立刻通知，写盘合并到 320ms 后一次。
   Timer? _saveTimer;
+  bool _dirty = false;
 
   /// 是否合并写盘。真机上是 true（拖动滑块时别每帧写盘）；
   /// 测试里设成 false，否则用例结束时会有个挂着的定时器。
@@ -520,6 +566,11 @@ class ReaderPrefs extends ChangeNotifier {
     if (k == 'coverFrame') coverFrameNotifier.value = v as bool;
     if (k == 'brightness') brightnessNotifier.value = v as double;
     if (k == 'mangaBrightness') mangaBrightnessNotifier.value = v as double;
+    _changed(notify: notify);
+  }
+
+  void _changed({bool notify = true}) {
+    _dirty = true;
     if (notify) notifyListeners();
     if (!debounce) {
       _flush();
@@ -535,7 +586,9 @@ class ReaderPrefs extends ChangeNotifier {
   void _flush() {
     _saveTimer?.cancel();
     _saveTimer = null;
-    _prefs.setString(_k, jsonEncode(_v));
+    if (!_dirty) return;
+    _dirty = false;
+    _writeJson(_k, _v);
   }
 
   int get theme => _get('theme');
@@ -695,10 +748,12 @@ class ReaderPrefs extends ChangeNotifier {
 
   /// 只恢复排版相关项，保留配色、亮度和漫画设置。
   void resetTypography() {
-    for (final k in const ['font', 'fontSize']) {
+    const keys = ['font', 'fontSize', 'lineHeight'];
+    if (keys.every((key) => _v[key] == defaults[key])) return;
+    for (final k in keys) {
       _v[k] = defaults[k]!;
     }
-    _set('lineHeight', defaults['lineHeight']!);
+    _changed();
   }
 }
 

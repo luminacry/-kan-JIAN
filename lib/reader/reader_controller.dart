@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../core/api.dart';
+import '../core/downloads.dart';
 import '../core/models.dart';
+import '../core/reader_metrics.dart';
+import '../core/store.dart';
 import 'reader_models.dart';
 
 /// 阅读器的数据层：管当前话、上一话、下一话的载入与预载。
@@ -12,10 +15,11 @@ import 'reader_models.dart';
 /// 「当前 ± 相邻一话」的三话窗口，进入时就把两侧排进预载。翻到话尾时不用等网络，
 /// 因为两话的页在视图里本来就是连续的一条。
 class ReaderController extends ChangeNotifier {
-  ReaderController({required this.pathWord, required this.group});
+  ReaderController({required this.pathWord, required this.group, this.offlineOnly = false});
 
   final String pathWord;
   final String group;
+  final bool offlineOnly;
 
   ReaderChapter? _curr;
   ReaderChapter? _prev;
@@ -25,7 +29,8 @@ class ReaderController extends ChangeNotifier {
   final _cache = <String, ReaderChapter>{};
 
   /// 正在请求的 uuid，避免同一话并发请求两次。
-  final _inflight = <String>{};
+  final _inflight = <String, Future<void>>{};
+  final _damaged = <String>{};
 
   bool _disposed = false;
 
@@ -36,17 +41,8 @@ class ReaderController extends ChangeNotifier {
   /// 不触发整个阅读器页面和 `ReaderView` 重建。
   final pageNotifier = ValueNotifier<int>(0);
 
-  /// 请求跳到某一页（话内下标）。ReaderView 消费后置回 null。
-  /// 用 ValueNotifier 而不是回调，是因为跳转可能在 widget 还没建好时发出。
-  final seek = ValueNotifier<int?>(null);
-
-  /// 正在把上次的位置恢复出来。
-  ///
-  /// 条漫是懒构建的，`initialScrollOffset` 会在首帧被 `maxScrollExtent`
-  /// 夹回前几页；恢复只能靠「逐帧往下推、直到目标条目被建出来」。
-  /// 这个过程里视口中线扫过的页**不是**用户读到的页，所以这段时间
-  /// 必须禁止 adopt 和写盘，否则错误位置会把真实进度覆盖掉。
-  bool restoring = false;
+  /// 主动切话、跳页才重定位；滑动和相邻话预载保留原有视口。
+  final positionRevision = ValueNotifier<int>(0);
 
   ReaderChapter? get current => _curr;
   ReaderChapter? get previous => _prev;
@@ -63,7 +59,7 @@ class ReaderController extends ChangeNotifier {
   @override
   void dispose() {
     pageNotifier.dispose();
-    seek.dispose();
+    positionRevision.dispose();
     _disposed = true;
     super.dispose();
   }
@@ -74,20 +70,18 @@ class ReaderController extends ChangeNotifier {
 
   /// 进入某一话。已在缓存里的立即切换，否则先占位再载入。
   Future<void> open(String uuid, {int page = 0}) async {
-    final cached = _cache[uuid];
-    if (cached != null && cached.isLoaded) {
-      _curr = cached;
-      pageIndex = page;
-      pageNotifier.value = page;
-    } else {
-      _curr = cached ?? (_cache[uuid] = ReaderChapter(Chapter(uuid: uuid, name: '', index: 0, size: 0, groupPathWord: group)));
-      pageIndex = page;
-      pageNotifier.value = page;
+    final target = _neighborOf(uuid)!;
+    _curr = target;
+    final revision = ++positionRevision.value;
+    if (!target.isLoaded) {
+      _prev = _next = null;
+      setPage(page < 0 ? 0 : page);
       _notify();
-      await _load(_curr!);
-      if (_disposed || !identical(_curr, cached ?? _curr)) return;
+      await _load(target);
+      if (_disposed || !identical(_curr, target) || positionRevision.value != revision) return;
     }
-    _curr!.requestedPage = page;
+    final count = target.pages?.length ?? 0;
+    if (target.isLoaded) setPage(count == 0 ? 0 : page.clamp(0, count - 1));
     _rebuildWindow();
     _notify();
   }
@@ -115,14 +109,27 @@ class ReaderController extends ChangeNotifier {
   }
 
   /// 请求阅读区跳到第 [index] 页。
-  void jumpTo(int index) => seek.value = index;
+  void jumpTo(int index) {
+    final pages = _curr?.pages;
+    if (pages == null || pages.isEmpty) return;
+    setPage(index.clamp(0, pages.length - 1));
+    positionRevision.value++;
+  }
 
   /// 以当前话为中心重建「当前 ±1」三话窗口。
   void _rebuildWindow() {
     final curr = _curr;
     if (curr == null) return;
-    _prev = _neighborOf(curr.chapter.prev);
-    _next = _neighborOf(curr.chapter.next);
+    var previous = curr.chapter.prev;
+    var next = curr.chapter.next;
+    if ((previous == null || next == null) && curr.pages?.firstOrNull?.filePath != null) {
+      final siblings = DownloadStore.instance.readyFor(pathWord).map((item) => item.chapter).where((chapter) =>
+          chapter.groupPathWord == curr.chapter.groupPathWord && chapter.uuid != curr.uuid && !chapter.isLock);
+      previous ??= siblings.where((chapter) => chapter.next == curr.uuid).singleOrNull?.uuid;
+      next ??= siblings.where((chapter) => chapter.prev == curr.uuid).singleOrNull?.uuid;
+    }
+    _prev = _neighborOf(previous);
+    _next = _neighborOf(next);
     _evictFar(curr);
     unawaited(_preloadNeighbors());
   }
@@ -136,42 +143,91 @@ class ReaderController extends ChangeNotifier {
   Future<void> _preloadNeighbors() async {
     for (final ch in [_prev, _next]) {
       if (_disposed) return;
-      if (ch == null || ch.isLoaded || _inflight.contains(ch.uuid)) continue;
+      if (ch == null || ch.isLoaded || (ch != _prev && ch != _next)) continue;
       await _load(ch);
       // 预载完成后把过渡页换掉（过渡页 → 实际页），需要重画。
-      _notify();
+      if (ch == _prev || ch == _next) _notify();
     }
   }
 
-  Future<void> _load(ReaderChapter ch) async {
-    if (_inflight.contains(ch.uuid) || ch.isLoaded) return;
-    _inflight.add(ch.uuid);
+  Future<void> _load(ReaderChapter ch) {
+    final local = _download(ch.uuid);
+    if (local != null) {
+      return Future<void>.microtask(() => ch.fill(local.chapter, local.files, local: true));
+    }
+    if (offlineOnly) {
+      ch
+        ..state = ChapterState.error
+        ..error = '请从离线目录选择已下载的章节。';
+      return Future.value();
+    }
+    return _inflight.putIfAbsent(
+      ch.uuid,
+      () => _fetch(ch).whenComplete(() {
+        _inflight.remove(ch.uuid);
+      }),
+    );
+  }
+
+  DownloadItem? _download(String uuid) {
+    final item = DownloadStore.instance.find(pathWord, uuid);
+    if (item == null || !item.isReady || item.chapter.isLock || _damaged.contains(item.id)) return null;
+    if (!offlineOnly && item.saver != ReaderPrefs.instance.mangaSaver) return null;
+    if (item.totalPages <= 0 || item.completedPages != item.totalPages || item.files.length != item.totalPages) return null;
+    return item;
+  }
+
+  bool canReadLocally(String uuid) => _download(uuid) != null;
+
+  Future<void> reportDamage(ReaderPage page) async {
+    if (_disposed || page.filePath == null) return;
+    final item = _download(page.chapter.uuid);
+    if (item == null || item.files.elementAtOrNull(page.index) != page.filePath) return;
+    _damaged.add(item.id);
+    final store = DownloadStore.instance;
+    await Future<void>.microtask(() => store.markDamaged(item, page.index));
+  }
+
+  Future<void> refreshQuality() async {
+    final current = _curr;
+    if (offlineOnly || current == null) return;
+    var changed = false;
+    for (final chapter in [_prev, current, _next]) {
+      if (chapter == null || chapter.locked) continue;
+      if ((chapter.pages?.firstOrNull?.filePath != null) == canReadLocally(chapter.uuid)) continue;
+      chapter
+        ..state = ChapterState.wait
+        ..pages = null;
+      changed = true;
+    }
+    if (changed) await open(current.uuid, page: pageIndex);
+  }
+
+  Future<void> _fetch(ReaderChapter ch) async {
     ch
       ..state = ChapterState.loading
       ..error = null;
-    if (identical(ch, _curr)) _notify();
     try {
-      final c = await MangaApi.instance.chapter(pathWord, ch.uuid);
-      if (_disposed) return;
+      final c = await ReaderMetric.comic.track(() => MangaApi.instance.chapter(pathWord, ch.uuid));
+      if (_disposed || ch.isLoaded) return;
       // 原地补齐：视图里已经拿到的引用仍然有效。
-      ch.fill(c.chapter, c.images);
-      ch.locked = c.isLock;
+      final downloaded = _download(ch.uuid);
+      if (!c.isLock && !c.chapter.isLock && downloaded != null) {
+        ch.fill(downloaded.chapter, downloaded.files, local: true);
+      } else {
+        ch.fill(c.chapter, c.images, locked: c.isLock || c.chapter.isLock);
+      }
     } catch (e) {
-      if (_disposed) return;
+      if (_disposed || ch.isLoaded) return;
       ch
         ..state = ChapterState.error
         ..error = e.toString();
-    } finally {
-      _inflight.remove(ch.uuid);
-      if (!_disposed) _notify();
     }
   }
 
   /// 缓存里只留当前 ±1，其余释放页，避免长集数读下来内存堆积。
   void _evictFar(ReaderChapter curr) {
-    final keep = <String>{curr.uuid};
-    if (curr.chapter.prev != null) keep.add(curr.chapter.prev!);
-    if (curr.chapter.next != null) keep.add(curr.chapter.next!);
+    final keep = <String>{curr.uuid, ?_prev?.uuid, ?_next?.uuid};
     _cache.removeWhere((uuid, ch) {
       if (keep.contains(uuid)) return false;
       ch
@@ -189,11 +245,7 @@ class ReaderController extends ChangeNotifier {
       ..state = ChapterState.wait
       ..error = null
       ..pages = null;
-    _notify();
-    await _load(curr);
-    if (_disposed) return;
-    _rebuildWindow();
-    _notify();
+    await open(curr.uuid, page: pageIndex);
   }
 
   /// 重试某一话（跨话过渡页上的「重试」按钮用）。
@@ -204,5 +256,6 @@ class ReaderController extends ChangeNotifier {
       ..pages = null;
     _notify();
     await _load(ch);
+    if (ch == _prev || ch == _next) _notify();
   }
 }

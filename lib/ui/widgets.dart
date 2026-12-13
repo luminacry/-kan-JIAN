@@ -1,12 +1,14 @@
+import 'dart:math' show max;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:flutter/rendering.dart' show RenderAbstractViewport, SliverConstraints, SliverGridLayout;
 
 import '../core/config.dart';
 import '../core/models.dart';
 import '../core/store.dart';
 import 'cover_frame.dart';
-import 'tokens.dart' show Space;
+import 'tokens.dart' show Space, WindowLayout;
 
 /// 共享封面 Hero 标签：书架 / 发现 / 搜索 ⇄ 作品详情无缝接力飞行。
 String coverHeroTag(String id) => 'cover:$id';
@@ -36,7 +38,7 @@ bool _darkTheme(BuildContext context) => Theme.of(context).brightness == Brightn
 Color _coverTonal(BuildContext context) => _darkTheme(context) ? const Color(0xFF26272B) : const Color(0xFFEFEFF1);
 Color _coverInk(BuildContext context) => _darkTheme(context) ? const Color(0xFF9C9DA5) : const Color(0xFF71727A);
 
-/// 三列网格的封面文字块规格：书架和发现共用这一份。
+/// 封面文字块规格：书架和发现共用这一份。
 ///
 /// 以前两页各写一套：书架 8 / 15 / 2 行 / 13，发现 7 / 14 / 1 行 / 12，
 /// 而且发现页的格子高度是「封面 + 8 + 40」这种手抄的魔术数。两边并排看
@@ -58,6 +60,66 @@ class CoverCaption {
   /// 封面底边到格子底边的高度，网格的 `mainAxisExtent` 直接用它。
   static double extent(TextScaler scaler) =>
       gapAfterCover + scaler.scale(nameSize) * nameLine * nameLines + gapNameMeta + scaler.scale(metaSize) * metaLine;
+}
+
+class ContentLane extends StatelessWidget {
+  const ContentLane({super.key, this.maxWidth = WindowLayout.singleColumn, required this.child});
+
+  final double maxWidth;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+        top: false,
+        bottom: false,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(constraints: BoxConstraints(maxWidth: maxWidth), child: child),
+        ),
+      );
+}
+
+class SliverCoverGrid extends StatelessWidget {
+  const SliverCoverGrid({super.key, required this.itemCount, required this.itemBuilder, this.rowGap = Space.x4 + 2});
+
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final double rowGap;
+
+  @override
+  Widget build(BuildContext context) => SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: Space.page),
+        sliver: SliverGrid.builder(
+          gridDelegate: _CoverGridDelegate(CoverCaption.extent(MediaQuery.textScalerOf(context)), rowGap),
+          itemCount: itemCount,
+          itemBuilder: itemBuilder,
+        ),
+      );
+}
+
+class _CoverGridDelegate extends SliverGridDelegate {
+  const _CoverGridDelegate(this.caption, this.rowGap);
+
+  final double caption;
+  final double rowGap;
+
+  @override
+  SliverGridLayout getLayout(SliverConstraints constraints) {
+    const gap = Space.x3 + 2;
+    const targetWidth = 150.0;
+    final width = constraints.crossAxisExtent;
+    final columns = width + Space.page * 2 < WindowLayout.medium ? 3 : max(4, ((width + gap) / (targetWidth + gap)).round());
+    final tileWidth = max(0.0, width - gap * (columns - 1)) / columns;
+    return SliverGridDelegateWithFixedCrossAxisCount(
+      crossAxisCount: columns,
+      crossAxisSpacing: gap,
+      mainAxisSpacing: rowGap,
+      mainAxisExtent: coverHeightFor(tileWidth) + caption,
+    ).getLayout(constraints);
+  }
+
+  @override
+  bool shouldRelayout(_CoverGridDelegate oldDelegate) => caption != oldDelegate.caption || rowGap != oldDelegate.rowGap;
 }
 
 class CoverImage extends StatelessWidget {
@@ -325,7 +387,7 @@ class Pager<T> extends ChangeNotifier {
   }
 
   Future<void> loadMore() async {
-    if (loading || !hasMore) return;
+    if (_disposed || loading || !hasMore) return;
     loading = true;
     error = null;
     notifyListeners();
@@ -359,7 +421,7 @@ class Pager<T> extends ChangeNotifier {
 
 /// 列表滚到底部附近时触发 [onEnd]。
 bool onScrollEnd(ScrollNotification n, VoidCallback onEnd) {
-  if (n.metrics.pixels > n.metrics.maxScrollExtent - 600) onEnd();
+  if (n.depth == 0 && n.metrics.axis == Axis.vertical && n.metrics.extentAfter < 600) onEnd();
   return false;
 }
 

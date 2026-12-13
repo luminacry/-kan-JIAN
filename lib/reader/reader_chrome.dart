@@ -6,6 +6,7 @@ import '../ui/icons.dart';
 import '../ui/motion.dart';
 import 'mode_glyph.dart';
 import 'page_fit.dart';
+import 'reader_navigation.dart';
 import 'reader_theme.dart';
 import 'reading_mode.dart';
 
@@ -124,9 +125,6 @@ class ReaderSettingsSheet extends StatefulWidget {
   /// 预加载页数的可选区间，和 `ReaderPrefs.mangaPrefetch` 的 clamp 保持一致。
   static const _prefetchMin = 1;
   static const _prefetchMax = 8;
-
-  /// 点击区域六种方案，下标即 `ReaderPrefs.mangaArea`。
-  static const _areaNames = ['关闭', '自适应', '左右', 'L 型', '边缘', 'Kindle'];
 
   /// 瓦片整块高度：方块 66 + 间距 6 + 名字 18。
   /// 瓦片方块 + 间距 + 标签行，再加上列表自己的 3px 底部留白（给选中描边和
@@ -264,17 +262,16 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
                         const SizedBox(height: 12),
                         _group(
                           title: '点击区域',
-                          caption: '点按屏幕哪一块翻页；上下阅读建议 L 型，单手用大拇指够得着就选边缘。',
                           gap: 9,
                           child: SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
                             clipBehavior: Clip.none,
                             child: Row(
                               children: [
-                                for (var i = 0; i < ReaderSettingsSheet._areaNames.length; i++) ...[
+                                for (var i = 0; i < ReaderNavigation.areaNames.length; i++) ...[
                                   if (i > 0) const SizedBox(width: 6),
                                   ReaderPill(
-                                    label: ReaderSettingsSheet._areaNames[i],
+                                    label: ReaderNavigation.areaNames[i],
                                     selected: _area == i,
                                     onTap: () {
                                       if (_area == i) return;
@@ -414,13 +411,15 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
   }
 
   /// 一组设置：标题 + 说明 + 间距 [gap] + 内容。
-  Widget _group({required String title, required String caption, required double gap, required Widget child}) => Column(
+  Widget _group({required String title, String? caption, required double gap, required Widget child}) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(title, style: TextStyle(fontSize: 16, height: 22 / 16, fontWeight: FontWeight.w600, letterSpacing: .015, color: ReaderPalette.text)),
-          const SizedBox(height: 3),
-          Text(caption, style: TextStyle(fontSize: 13, height: 20 / 13, color: ReaderPalette.muted)),
+          if (caption != null) ...[
+            const SizedBox(height: 3),
+            Text(caption, style: TextStyle(fontSize: 13, height: 20 / 13, color: ReaderPalette.muted)),
+          ],
           if (gap > 0) SizedBox(height: gap),
           child,
         ],
@@ -673,7 +672,7 @@ class _StepSlider extends StatelessWidget {
 
 /// 阅读页底部悬浮玻璃控制台：上排「页码胶囊 + 滑块」专管本话翻页，
 /// 下排「上一话 / 目录 / 设置 / 下一话」四格分离，消除旧版 < > 语义混淆。
-class ReaderControlBar extends StatelessWidget {
+class ReaderControlBar extends StatefulWidget {
   const ReaderControlBar({
     super.key,
     required this.onSettings,
@@ -700,11 +699,36 @@ class ReaderControlBar extends StatelessWidget {
 
   final double bottomInset;
 
+  @override
+  State<ReaderControlBar> createState() => _ReaderControlBarState();
+}
+
+class _ReaderControlBarState extends State<ReaderControlBar> {
   static const _tabular = [FontFeature.tabularFigures()];
+  int? _preview;
+
+  void _change(double value) {
+    final page = value.round();
+    if (_preview == null) {
+      widget.onPageChange(page - 1);
+    } else if (_preview != page) {
+      setState(() => _preview = page);
+    }
+  }
+
+  void _finish(double value) {
+    if (_preview == null) return;
+    setState(() => _preview = null);
+    final page = value.round();
+    if (page != widget.currentPage) widget.onPageChange(page - 1);
+  }
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset + 10),
+  Widget build(BuildContext context) {
+    final totalPages = widget.totalPages;
+    final currentPage = _preview ?? widget.currentPage;
+    return Padding(
+        padding: EdgeInsets.fromLTRB(16, 0, 16, widget.bottomInset + 10),
         child: Glass(
           radius: 26,
           padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
@@ -725,13 +749,18 @@ class ReaderControlBar extends StatelessWidget {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: CupertinoSlider(
-                        value: totalPages <= 0 ? 1 : currentPage.toDouble().clamp(1.0, totalPages.toDouble()),
-                        min: 1,
-                        max: totalPages <= 1 ? 2 : totalPages.toDouble(),
-                        divisions: totalPages > 1 ? totalPages - 1 : null,
-                        activeColor: IosColors.accent,
-                        onChanged: totalPages > 1 ? (v) => onPageChange(v.round() - 1) : null,
+                      child: Listener(
+                        onPointerCancel: (_) => setState(() => _preview = null),
+                        child: CupertinoSlider(
+                          value: totalPages <= 0 ? 1 : currentPage.toDouble().clamp(1.0, totalPages.toDouble()),
+                          min: 1,
+                          max: totalPages <= 1 ? 2 : totalPages.toDouble(),
+                          divisions: totalPages > 1 ? totalPages - 1 : null,
+                          activeColor: IosColors.accent,
+                          onChangeStart: (_) => _preview = widget.currentPage,
+                          onChanged: totalPages > 1 ? _change : null,
+                          onChangeEnd: _finish,
+                        ),
                       ),
                     ),
                   ],
@@ -742,10 +771,10 @@ class ReaderControlBar extends StatelessWidget {
                 height: 40,
                 child: Row(
                   children: [
-                    _action('chevronLeft', '上一话', onPrevChapter),
-                    _action('list', '目录', onCatalog),
-                    _action('settings', '设置', onSettings),
-                    _action('chevronRight', '下一话', onNextChapter),
+                    _action('chevronLeft', '上一话', widget.onPrevChapter),
+                    _action('list', '目录', widget.onCatalog),
+                    _action('settings', '设置', widget.onSettings),
+                    _action('chevronRight', '下一话', widget.onNextChapter),
                   ],
                 ),
               ),
@@ -753,6 +782,7 @@ class ReaderControlBar extends StatelessWidget {
           ),
         ),
       );
+  }
 
   Widget _action(String icon, String label, VoidCallback? onTap) {
     final disabled = onTap == null;

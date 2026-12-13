@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart' show CupertinoSlider;
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -94,6 +95,84 @@ void main() {
       expect(images.urls, contains(_imageUrl(page + 4)));
     }, variant: platforms);
   }
+
+  testWidgets('漫画：分屏连续拖动只在宽度稳定后预取相邻页，保留页码', (tester) async {
+    await openReader(tester, 3);
+    images.urls.clear();
+    for (final width in [1280.0, 960.0, 800.0, 635.0, 417.0]) {
+      tester.view.physicalSize = Size(width * 2, 1600);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(tester.widget<PageView>(find.byType(PageView)).controller!.page, 3);
+      final image = tester.widget<CachedNetworkImage>(find.byType(CachedNetworkImage).first);
+      expect(image.memCacheWidth, (width * 2 * 1.5).round());
+    }
+    final neighborRequests = images.urls.where((url) => url != _imageUrl(3));
+    expect(neighborRequests.length, 0);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(neighborRequests, unorderedEquals([for (final index in [0, 1, 2, 4, 5, 6]) _imageUrl(index)]));
+    expect(LibraryStore.instance.entry('comic')?.page, 3);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('漫画：连续切换六种翻页方式并跳页，旧视图不改写进度', (tester) async {
+    await openReader(tester, 5);
+    final controller = tester.widget<ReaderView>(find.byType(ReaderView)).controller;
+    for (final mode in [1, 2, 3, 4, 5, 0]) {
+      ReaderPrefs.instance.mangaMode = mode;
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(controller.pageIndex, 5);
+      expect(LibraryStore.instance.entry('comic')?.page, 5);
+    }
+    controller.jumpTo(1);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(find.byType(ReaderView), findsOneWidget);
+    expect(tester.widget<PageView>(find.byType(PageView)).controller!.page, 1);
+    expect(LibraryStore.instance.entry('comic')?.page, 1);
+    expect(tester.takeException(), isNull);
+  }, variant: platforms);
+
+  testWidgets('漫画：拖动进度时只预览页码，松手才跳页和预取', (tester) async {
+    await openReader(tester, 0);
+    final controller = tester.widget<ReaderView>(find.byType(ReaderView)).controller;
+    final revision = controller.positionRevision.value;
+    final requests = images.urls.toList();
+    final slider = tester.getRect(find.byType(CupertinoSlider));
+    final gesture = await tester.startGesture(slider.centerLeft + const Offset(18, 0));
+    for (var step = 0; step < 6; step++) {
+      await gesture.moveBy(Offset(slider.width / 6, 0));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('8 / 8'), findsOneWidget);
+    expect(controller.pageIndex, 0);
+    expect(LibraryStore.instance.entry('comic')?.page, 0);
+    expect(images.urls, requests);
+    await gesture.up();
+    await tester.pump();
+    expect(controller.positionRevision.value, revision + 1);
+    expect(controller.pageIndex, 7);
+    expect(LibraryStore.instance.entry('comic')?.page, 7);
+    expect(images.urls, contains(_imageUrl(6)));
+  }, variant: platforms);
+
+  testWidgets('漫画：取消进度拖动不改写阅读位置，无障碍调节可直接翻页', (tester) async {
+    await openReader(tester, 0);
+    final slider = find.byType(CupertinoSlider);
+    final rect = tester.getRect(slider);
+    final gesture = await tester.startGesture(rect.centerLeft + const Offset(18, 0));
+    await gesture.moveBy(const Offset(35, 0));
+    await gesture.moveBy(Offset(rect.width, 0));
+    await tester.pump();
+    expect(find.text('8 / 8'), findsOneWidget);
+    await gesture.cancel();
+    await tester.pump();
+    expect(find.text('1 / 8'), findsOneWidget);
+    expect(LibraryStore.instance.entry('comic')?.page, 0);
+    tester.widget<CupertinoSlider>(slider).onChanged!(2);
+    await tester.pump();
+    expect(LibraryStore.instance.entry('comic')?.page, 1);
+  }, variant: platforms);
 
   testWidgets('漫画：调亮度时遮罩即时变化，正文和阅读位置保持不变', (tester) async {
     ReaderPrefs.instance.mangaFit = PageFit.original.value;

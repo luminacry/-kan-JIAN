@@ -2,6 +2,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'tokens.dart' show WindowLayout;
+
 /// 动效参数，按 `design/reader-motion`（2026-11-04 版，含优化）：
 /// - iOS 为基准；Android 时长取 85%，位移更短。
 /// - 主缓动 `cubic-bezier(.22,.75,.18,1)`，退场 `cubic-bezier(.4,0,1,1)`。
@@ -374,7 +376,14 @@ class _SheetRoute<T> extends PopupRoute<T> {
     type: MaterialType.transparency,
     child: Align(
       alignment: Alignment.bottomCenter,
-      child: _SheetDrag(child: Builder(builder: builder)),
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: WindowLayout.controls),
+          child: _SheetDrag(child: Builder(builder: builder)),
+        ),
+      ),
     ),
   );
 

@@ -1,3 +1,5 @@
+import 'dart:math' show min;
+
 import 'package:flutter/material.dart';
 
 /// 轻小说分页引擎。
@@ -11,11 +13,14 @@ import 'package:flutter/material.dart';
 
 /// 一页的内容。
 class NovelPage {
-  const NovelPage(this.blocks);
+  const NovelPage(this.blocks, {this.hasHeader = false});
 
   final List<NovelBlock> blocks;
+  final bool hasHeader;
 
   bool get isEmpty => blocks.isEmpty;
+
+  int get contentLength => blocks.fold(hasHeader ? 1 : 0, (total, block) => total + (block is NovelTextBlock ? block.text.length : 1));
 }
 
 /// 页内的一段内容：正文片段或插图。
@@ -51,6 +56,9 @@ class NovelEndBlock extends NovelBlock {
 /// 插图占位高度：宽度 × 这个比例。真实高度要等图片解码，分页不能等，
 /// 所以统一按竖版插图的常见比例留位，图片用 contain 居中放在里面。
 const kNovelImageRatio = 1.3;
+const kNovelImageGap = 18.0;
+
+double novelImageHeight(double width, double availableHeight) => min(width * kNovelImageRatio, availableHeight);
 
 /// 把 [blocks]（[String] 段落或 [NovelImageBlock]）切成页。
 ///
@@ -61,17 +69,18 @@ List<NovelPage> paginateNovel(
   required TextStyle style,
   required double width,
   required double height,
+  double headerHeight = 0,
   TextScaler textScaler = TextScaler.noScaling,
 }) {
   if (width <= 0 || height <= 0) return const [];
 
   final pages = <NovelPage>[];
   var current = <NovelBlock>[];
-  var left = height;
+  var left = height - headerHeight;
 
   void flush() {
-    if (current.isEmpty) return;
-    pages.add(NovelPage(current));
+    if (current.isEmpty && left == height) return;
+    pages.add(NovelPage(current, hasHeader: pages.isEmpty && headerHeight > 0));
     current = <NovelBlock>[];
     left = height;
   }
@@ -82,23 +91,18 @@ List<NovelPage> paginateNovel(
   for (final block in blocks) {
     if (block is NovelEndBlock) {
       // 章末卡片：放不下就单独起一页，保证按钮不被裁掉。
-      if (current.isNotEmpty && left < block.height) flush();
+      if (left < height && left < block.height) flush();
       current.add(block);
       left -= block.height;
       if (left <= 0) flush();
       continue;
     }
     if (block is NovelImageBlock) {
-      final need = width * kNovelImageRatio;
-      // 一页放不下整张图就翻页；单页比图还矮时也只能放在本页并裁掉溢出。
-      if (current.isNotEmpty && left < need + (current.isEmpty ? 0 : gap)) {
-        flush();
-      }
-      if (current.isNotEmpty) {
-        left -= gap;
-      }
+      final fullHeight = novelImageHeight(width, height);
+      final minHeight = current.isEmpty ? min(96.0, fullHeight) : fullHeight;
+      if (left < minHeight) flush();
       current.add(block);
-      left -= need;
+      left -= novelImageHeight(width, left) + kNovelImageGap;
       if (left <= 0) flush();
       continue;
     }
@@ -135,7 +139,7 @@ List<NovelPage> paginateNovel(
 
       if (endLine < lineIdx) {
         // 这一页连下一行都放不下：换页重来。
-        if (current.isNotEmpty) {
+        if (left < height) {
           flush();
           continue;
         }
