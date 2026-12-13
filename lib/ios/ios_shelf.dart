@@ -12,7 +12,7 @@ import '../core/wenku.dart';
 import '../ui/icons.dart';
 import '../ui/motion.dart';
 import '../ui/tokens.dart' show Dock, Space;
-import '../ui/widgets.dart' show CoverCaption, CoverImage, coverHeroTag, kCoverAspect;
+import '../ui/widgets.dart' show ContentLane, CoverCaption, CoverImage, SliverCoverGrid, coverHeroTag, kCoverAspect;
 import 'ios_app.dart';
 import 'ios_theme.dart';
 import 'ios_wenku.dart';
@@ -192,7 +192,7 @@ class _IosShelfPageState extends State<IosShelfPage> {
                 ),
         ),
         if (all.isEmpty)
-          const SliverToBoxAdapter(child: _FirstRun())
+          const SliverToBoxAdapter(child: ContentLane(maxWidth: 560, child: _FirstRun()))
         else ...[
           // 第二行（方案 A）：左侧 30px 极轻续读胶囊（或藏书统计）+ 右侧「筛选 ⌄」
           SliverToBoxAdapter(
@@ -248,20 +248,10 @@ class _IosShelfPageState extends State<IosShelfPage> {
               opacity: _sectionOpacity,
               duration: Motion.of(context, 150),
               curve: Motion.ease,
-              sliver: SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: Space.page),
-                sliver: SliverGrid.builder(
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    crossAxisSpacing: Space.x3 + 2,
-                    mainAxisSpacing: Space.x5,
-                    mainAxisExtent:
-                        (MediaQuery.sizeOf(context).width - Space.page * 2 - (Space.x3 + 2) * 2) / 3 * kCoverAspect +
-                        _Tile.spaceBelowCover(MediaQuery.textScalerOf(context)),
-                  ),
-                  itemCount: visible.length,
-                  itemBuilder: (context, i) => _Tile(entry: visible[i], onMenu: () => _entryMenu(visible[i])),
-                ),
+              sliver: SliverCoverGrid(
+                rowGap: Space.x5,
+                itemCount: visible.length,
+                itemBuilder: (context, index) => _Tile(entry: visible[index], onMenu: () => _entryMenu(visible[index])),
               ),
             ),
         ],
@@ -427,8 +417,6 @@ class _Tile extends StatelessWidget {
 
   final ShelfEntry entry;
   final VoidCallback onMenu;
-
-  static double spaceBelowCover(TextScaler scaler) => CoverCaption.extent(scaler);
 
   String _progressText(ShelfEntry e) {
     if (e.kind == ShelfKind.novel) {

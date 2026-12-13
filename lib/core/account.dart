@@ -57,7 +57,8 @@ class AccountService extends ChangeNotifier {
 
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
-    _token = _prefs.getString(_kToken);
+    final token = _prefs.getString(_kToken)?.trim();
+    _token = token == null || token.isEmpty ? null : token;
     _name = _prefs.getString(_kName) ?? '';
     _user = _prefs.getString(_kUser) ?? '';
     final t = _prefs.getInt(_kLastSync);
@@ -126,10 +127,18 @@ class AccountService extends ChangeNotifier {
     lastSync = null;
     lastReport = null;
     error = null;
+    notifyListeners();
     for (final k in [_kToken, _kName, _kUser, _kLastSync]) {
       await _prefs.remove(k);
     }
+  }
+
+  Future<void> _expire(String token, AuthExpired failure) async {
+    if (_token != token) return;
+    error = failure.message;
+    _token = null;
     notifyListeners();
+    await _prefs.remove(_kToken);
   }
 
   /// 打开应用时调用：已登录且距上次同步足够久才同步，失败不打扰用户。
@@ -164,10 +173,7 @@ class AccountService extends ChangeNotifier {
       lastReport = SyncReport(shelfTotal: shelf.length, shelfAdded: added, historyTotal: history.length, historyFilled: filled, at: lastSync!);
       return true;
     } on AuthExpired catch (e) {
-      error = e.message;
-      // 凭证已经作废，留着只会一直失败；书架和阅读位置不动。
-      _token = null;
-      await _prefs.remove(_kToken);
+      await _expire(token, e);
       return false;
     } on ApiException catch (e) {
       error = e.message;
@@ -197,10 +203,7 @@ class AccountService extends ChangeNotifier {
       await MangaApi.instance.setCollect(token, uuid, collect: collect);
       return '';
     } on AuthExpired catch (e) {
-      error = e.message;
-      _token = null;
-      await _prefs.remove(_kToken);
-      notifyListeners();
+      await _expire(token, e);
       return e.message;
     } on ApiException catch (e) {
       return e.message;

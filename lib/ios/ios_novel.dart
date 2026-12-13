@@ -9,6 +9,7 @@ import '../ui/icons.dart';
 import '../ui/motion.dart';
 import '../ui/novel_body.dart';
 import '../ui/novel_pages.dart';
+import '../ui/tokens.dart' show WindowLayout;
 import 'ios_catalog.dart';
 import 'ios_theme.dart';
 
@@ -128,6 +129,7 @@ class _IosNovelPageState extends State<IosNovelPage> {
       final style = _bodyStyle(_p, paper);
       final top = MediaQuery.paddingOf(context).top;
       final bottom = MediaQuery.paddingOf(context).bottom;
+      final barInset = WindowLayout.readerBarInset(MediaQuery.sizeOf(context).width);
       final marked = _p.isBookmarked(SampleNovel.id, _chapter);
       return PopScope(
         onPopInvokedWithResult: (_, _) => _save(),
@@ -233,8 +235,8 @@ class _IosNovelPageState extends State<IosNovelPage> {
                 ),
               ),
               Positioned(
-                left: 16,
-                right: 16,
+                left: barInset,
+                right: barInset,
                 bottom: (bottom > 0 ? bottom - 4 : 16),
                 child: ChromeReveal(
                   visible: _chrome,

@@ -12,6 +12,7 @@ import '../ui/icons.dart';
 import '../ui/motion.dart';
 import '../ui/novel_body.dart';
 import '../ui/novel_pages.dart';
+import '../ui/tokens.dart' show WindowLayout;
 import 'ios_catalog.dart';
 import 'ios_novel.dart' show novelBodyStyle, novelPaperColors, showNovelAppearance;
 import 'ios_theme.dart';
@@ -227,6 +228,7 @@ class _IosWenkuNovelPageState extends State<IosWenkuNovelPage> {
       SystemChrome.setSystemUIOverlayStyle(colors.dark ? kDarkChrome : kLightChrome);
       final top = MediaQuery.paddingOf(context).top;
       final bottom = MediaQuery.paddingOf(context).bottom;
+      final barInset = WindowLayout.readerBarInset(MediaQuery.sizeOf(context).width);
       final c = _catalog;
       final total = c?.chapters.length ?? 0;
       return PopScope(
@@ -298,8 +300,8 @@ class _IosWenkuNovelPageState extends State<IosWenkuNovelPage> {
                 ),
               ),
               Positioned(
-                left: 16,
-                right: 16,
+                left: barInset,
+                right: barInset,
                 bottom: (bottom > 0 ? bottom - 4 : 16),
                 child: ChromeReveal(
                   visible: _chrome,

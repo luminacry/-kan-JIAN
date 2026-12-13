@@ -10,6 +10,7 @@ void main() {
   late ValueNotifier<double> pagePosition;
   late ValueNotifier<bool> pageDragging;
   late ValueNotifier<bool> reduced;
+  late ValueNotifier<bool> reduceTransparency;
   final lens = find.byKey(const ValueKey('tab-dock-lens'));
 
   setUp(() {
@@ -17,6 +18,7 @@ void main() {
     pagePosition = ValueNotifier(0);
     pageDragging = ValueNotifier(false);
     reduced = ValueNotifier(false);
+    reduceTransparency = ValueNotifier(false);
     IosColors.isDark = false;
   });
 
@@ -25,6 +27,7 @@ void main() {
     pagePosition.dispose();
     pageDragging.dispose();
     reduced.dispose();
+    reduceTransparency.dispose();
   });
 
   Future<void> mount(WidgetTester tester, {bool dark = false, bool hasUpdate = false}) async {
@@ -36,6 +39,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppTheme(),
+        builder: (context, child) => GlassScope(reduce: reduceTransparency, child: child!),
         home: Builder(
           builder: (context) => Scaffold(
             body: Align(
@@ -71,6 +75,50 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('按住当前项时镜片抬起，松手回弹途中再次拖出底栏不会残留变形或切页', (tester) async {
+    await mount(tester);
+    final rest = tester.getRect(lens);
+    final press = await tester.startGesture(rest.center);
+    await tester.pumpAndSettle();
+    final lifted = tester.getRect(lens);
+    expect(lifted.width, greaterThan(rest.width));
+    expect(lifted.height, greaterThan(rest.height));
+    await press.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final interrupt = await tester.startGesture(tester.getCenter(find.text('我的')));
+    await tester.pump(const Duration(milliseconds: 60));
+    await interrupt.moveBy(const Offset(0, -140));
+    await interrupt.up();
+    await tester.pumpAndSettle();
+    expect(selected.value, 0);
+    expect(tester.getRect(lens), rest);
+    expect(tester.binding.transientCallbackCount, 0);
+  }, variant: platforms);
+
+  testWidgets('减少透明度和高对比度让底栏和搜索球同步切换实底，关闭后恢复', (tester) async {
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await mount(tester, dark: true);
+    final filters = find.descendant(of: find.byType(ReaderTabDock), matching: find.byType(BackdropFilter));
+    expect(filters, findsNWidgets(2));
+    final press = await tester.startGesture(tester.getCenter(find.text('发现')));
+    await tester.pumpAndSettle();
+    reduceTransparency.value = true;
+    await tester.pumpAndSettle();
+    expect(filters, findsNothing);
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(highContrast: true);
+    reduceTransparency.value = false;
+    await tester.pumpAndSettle();
+    expect(filters, findsNothing);
+    await press.up();
+    await tester.pumpAndSettle();
+    expect(selected.value, 1);
+    tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
+    await tester.pumpAndSettle();
+    expect(filters, findsNWidgets(2));
+    expect(tester.getCenter(lens).dx, closeTo(tester.getCenter(find.text('发现')).dx, .01));
+  }, variant: platforms);
 
   testWidgets('触下即反馈，松手提交，空闲停止动画', (tester) async {
     await mount(tester);

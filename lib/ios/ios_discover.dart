@@ -8,8 +8,8 @@ import '../core/store.dart';
 import '../ui/format.dart' show formatPopular;
 import '../ui/icons.dart';
 import '../ui/motion.dart';
-import '../ui/tokens.dart' show Dock, Space;
-import '../ui/widgets.dart' show CoverCaption, CoverImage, Pager, coverHeightFor, coverHeroTag, kCoverAspect, onScrollEnd;
+import '../ui/tokens.dart' show Dock, Space, WindowLayout;
+import '../ui/widgets.dart' show CoverCaption, CoverImage, Pager, SliverCoverGrid, coverHeightFor, coverHeroTag, kCoverAspect, onScrollEnd;
 import 'ios_app.dart';
 import 'ios_mine.dart' show iosEditProxy;
 import 'ios_theme.dart';
@@ -55,7 +55,9 @@ class _IosDiscoverPageState extends State<IosDiscoverPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, constraints) => _content(constraints.maxWidth));
+
+  Widget _content(double width) {
     final pager = _themePager;
     return ListenableBuilder(
       listenable: Listenable.merge([_ranks, ?pager]),
@@ -75,7 +77,7 @@ class _IosDiscoverPageState extends State<IosDiscoverPage> {
               // 外面再写一份就会变成「发现页松、书架页紧」。
               child: TextChips(items: [('全部题材', null, false), for (final t in AppConfig.themes) (t.$1, null, false)], selected: _theme, onSelect: _selectTheme),
             ),
-            if (pager != null) ..._themeSlivers(pager) else ..._overviewSlivers(),
+            if (pager != null) ..._themeSlivers(pager) else ..._overviewSlivers(width),
             SliverToBoxAdapter(child: SizedBox(height: Dock.clearance(context))),
           ],
         ),
@@ -83,7 +85,7 @@ class _IosDiscoverPageState extends State<IosDiscoverPage> {
     );
   }
 
-  List<Widget> _overviewSlivers() {
+  List<Widget> _overviewSlivers(double width) {
     final firstLoad = _ranks.items.isEmpty;
     if (firstLoad && _ranks.error != null) {
       return [SliverToBoxAdapter(child: IosNetworkError(message: _ranks.error!, onRetry: _refresh))];
@@ -124,15 +126,27 @@ class _IosDiscoverPageState extends State<IosDiscoverPage> {
           ),
         ),
       ),
-      if (firstLoad && _ranks.loading)
-        SliverList.builder(itemCount: 4, itemBuilder: (_, _) => const _RowPlaceholder())
-      else
-        SliverList.builder(
-          itemCount: _ranks.items.length,
-          itemBuilder: (context, i) => _RankRow(item: _ranks.items[i], last: i == _ranks.items.length - 1),
-        ),
-      SliverToBoxAdapter(child: _Footer(pager: _ranks)),
+      _rankRows(width),
+      _Footer(pager: _ranks),
     ];
+  }
+
+  Widget _rankRows(double width) {
+    final columns = width >= WindowLayout.expanded ? 2 : 1;
+    final placeholder = _ranks.items.isEmpty && _ranks.loading;
+    final count = placeholder ? 4 : _ranks.items.length;
+    Widget item(int index) {
+      if (index >= count) return const SizedBox.shrink();
+      if (placeholder) return const _RowPlaceholder();
+      return _RankRow(item: _ranks.items[index], last: index + columns >= count);
+    }
+
+    return SliverList.builder(
+      itemCount: (count / columns).ceil(),
+      itemBuilder: (context, row) => columns == 1
+          ? item(row)
+          : Row(children: [Expanded(child: item(row * 2)), Expanded(child: item(row * 2 + 1))]),
+    );
   }
 
   List<Widget> _themeSlivers(Pager<ComicBrief> pager) {
@@ -166,20 +180,11 @@ class _IosDiscoverPageState extends State<IosDiscoverPage> {
       if (pager.items.isEmpty && pager.error != null)
         SliverToBoxAdapter(child: IosNetworkError(message: pager.error!, onRetry: pager.refresh))
       else
-        SliverPadding(
-          padding: const EdgeInsets.symmetric(horizontal: Space.page),
-          sliver: SliverGrid.builder(
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              crossAxisSpacing: Space.x3 + 2,
-              mainAxisSpacing: Space.x4 + 2,
-              mainAxisExtent: (MediaQuery.sizeOf(context).width - Space.page * 2 - (Space.x3 + 2) * 2) / 3 * kCoverAspect + CoverCaption.extent(MediaQuery.textScalerOf(context)),
-            ),
-            itemCount: pager.items.isEmpty && pager.loading ? 6 : pager.items.length,
-            itemBuilder: (context, i) => pager.items.isEmpty ? const _GridPlaceholder() : _GridTile(comic: pager.items[i], heroPrefix: 'discover-theme'),
-          ),
+        SliverCoverGrid(
+          itemCount: pager.items.isEmpty && pager.loading ? 6 : pager.items.length,
+          itemBuilder: (context, index) => pager.items.isEmpty ? const _GridPlaceholder() : _GridTile(comic: pager.items[index], heroPrefix: 'discover-theme'),
         ),
-      SliverToBoxAdapter(child: _Footer(pager: pager)),
+      _Footer(pager: pager),
     ];
   }
 
@@ -382,7 +387,7 @@ class _GridTile extends StatelessWidget {
               ),
             ),
           ),
-          // 规格和书架网格共用 [CoverCaption]：同一个三列网格，两页不能一个
+          // 规格和书架网格共用 [CoverCaption]：同一个网格，两页不能一个
           // 8/15/13、一个 7/14/12，也不能一边固定两行、一边只给一行。
           const SizedBox(height: CoverCaption.gapAfterCover),
           SizedBox(
@@ -453,11 +458,24 @@ class _Footer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (pager.items.isEmpty || pager.loading || pager.error != null || !pager.hasMore) {
+      return SliverToBoxAdapter(child: _status());
+    }
+    return SliverLayoutBuilder(builder: (context, constraints) {
+      if (constraints.precedingScrollExtent <= constraints.viewportMainAxisExtent) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted && pager.error == null) pager.loadMore();
+        });
+      }
+      return const SliverToBoxAdapter(child: SizedBox(height: 40));
+    });
+  }
+
+  Widget _status() {
     if (pager.items.isEmpty) return const SizedBox.shrink();
     if (pager.error != null) return Center(child: TextAction(label: '加载失败，点按重试', onTap: pager.loadMore));
     if (pager.loading) return const Padding(padding: EdgeInsets.all(20), child: CupertinoActivityIndicator());
-    if (!pager.hasMore) return Padding(padding: EdgeInsets.all(24), child: Center(child: Text('已经到底了', style: TextStyle(fontSize: 13, color: IosColors.muted))));
-    return const SizedBox(height: 40);
+    return Padding(padding: EdgeInsets.all(24), child: Center(child: Text('已经到底了', style: TextStyle(fontSize: 13, color: IosColors.muted))));
   }
 }
 
@@ -556,20 +574,11 @@ class _IosLatestPageState extends State<IosLatestPage> {
                 if (_pager.items.isEmpty && _pager.error != null)
                   SliverToBoxAdapter(child: IosNetworkError(message: _pager.error!, onRetry: _pager.refresh))
                 else
-                  SliverPadding(
-                    padding: const EdgeInsets.symmetric(horizontal: Space.page),
-                    sliver: SliverGrid.builder(
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
-                        crossAxisSpacing: Space.x3 + 2,
-                        mainAxisSpacing: Space.x4 + 2,
-                        mainAxisExtent: (MediaQuery.sizeOf(context).width - Space.page * 2 - (Space.x3 + 2) * 2) / 3 * kCoverAspect + CoverCaption.extent(MediaQuery.textScalerOf(context)),
-                      ),
-                      itemCount: _pager.items.isEmpty && _pager.loading ? 9 : _pager.items.length,
-                      itemBuilder: (context, i) => _pager.items.isEmpty ? const _GridPlaceholder() : _GridTile(comic: _pager.items[i], heroPrefix: 'latest-page'),
-                    ),
+                  SliverCoverGrid(
+                    itemCount: _pager.items.isEmpty && _pager.loading ? 9 : _pager.items.length,
+                    itemBuilder: (context, index) => _pager.items.isEmpty ? const _GridPlaceholder() : _GridTile(comic: _pager.items[index], heroPrefix: 'latest-page'),
                   ),
-                SliverToBoxAdapter(child: _Footer(pager: _pager)),
+                _Footer(pager: _pager),
                 const SliverToBoxAdapter(child: SizedBox(height: 40)),
               ]),
             ),

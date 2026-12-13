@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -12,6 +13,8 @@ val keyProperties = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 val hasReleaseKey = keyProperties.getProperty("storeFile") != null
+val readerDiagnostics = providers.gradleProperty("dart-defines").orNull.orEmpty()
+    .split(',').contains(Base64.getEncoder().encodeToString("READER_DIAGNOSTICS=true".toByteArray()))
 
 android {
     namespace = "com.pastemangax.pastemangax"
@@ -24,7 +27,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.pastemangax.reader"
+        applicationId = if (readerDiagnostics) "com.pastemangax.reader.diagnostics" else "com.pastemangax.reader"
+        manifestPlaceholders["appLabel"] = if (readerDiagnostics) "栞间测试版" else "栞间"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

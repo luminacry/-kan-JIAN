@@ -1,3 +1,4 @@
+import 'dart:math' show min;
 import 'dart:ui' show ImageFilter;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -7,16 +8,19 @@ import '../core/account.dart';
 import '../core/api.dart';
 import '../core/chapter_browser.dart';
 import '../core/config.dart';
+import '../core/downloads.dart';
 import '../core/models.dart';
 import '../core/store.dart';
 import '../ui/edge_blur.dart';
 import '../ui/format.dart' show formatPopular;
 import '../ui/icons.dart';
 import '../ui/motion.dart';
-import '../ui/tokens.dart' show ScrollEdge;
-import '../ui/widgets.dart' show CoverImage, SampleCover, coverHeightFor, coverHeroTag, kSampleCoverPrefix, revealChapterRow;
+import '../ui/tokens.dart' show ScrollEdge, WindowLayout;
+import '../ui/widgets.dart' show ContentLane, CoverImage, SampleCover, coverHeightFor, coverHeroTag, kSampleCoverPrefix, revealChapterRow;
 import 'ios_app.dart';
 import 'ios_discover.dart' show IosNetworkError;
+import 'ios_download_picker.dart';
+import 'ios_downloads.dart' show ensureDownloadLogin, iosOpenDownloads, runDownloadAction;
 import 'ios_theme.dart';
 
 class IosDetailPage extends StatefulWidget {
@@ -35,6 +39,8 @@ class _IosDetailPageState extends State<IosDetailPage> {
   final _scroll = ScrollController();
   final _currentKey = GlobalKey();
   final _firstKey = GlobalKey();
+  final _summaryKey = GlobalKey();
+  bool _twoPane = false;
   ComicDetail? _detail;
   String? _error;
   bool _briefOpen = false;
@@ -52,6 +58,27 @@ class _IosDetailPageState extends State<IosDetailPage> {
     _browser.addListener(_onBrowser);
     _scroll.addListener(_onScroll);
     _load();
+  }
+
+  double get _inlineSummaryHeight {
+    final summary = _summaryKey.currentContext?.findRenderObject();
+    return summary is RenderBox && summary.hasSize ? summary.size.height : 0;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final width = MediaQuery.sizeOf(context).width - MediaQuery.paddingOf(context).horizontal;
+    final twoPane = width >= WindowLayout.expanded;
+    if (twoPane == _twoPane) return;
+    _twoPane = twoPane;
+    if (!_scroll.hasClients || _scroll.offset <= 0) return;
+    final catalogOffset = _scroll.offset - _inlineSummaryHeight;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || twoPane != _twoPane) return;
+      _scroll.jumpTo((catalogOffset + _inlineSummaryHeight).clamp(0.0, _scroll.position.maxScrollExtent));
+      _onScroll();
+    });
   }
 
   @override
@@ -157,16 +184,68 @@ class _IosDetailPageState extends State<IosDetailPage> {
 
   Future<void> _menu() async {
     final following = _store.isFollowed(_pw);
-    final i = await showIosChoices(context, title: _comic.name, options: ['刷新', following ? '取消追更' : '追更'], destructiveIndex: following ? 1 : null);
+    final i = await showIosChoices(context, title: _comic.name, options: ['刷新', following ? '取消追更' : '追更', '离线下载'], destructiveIndex: following ? 1 : null);
+    if (!mounted) return;
     if (i == 0) _load();
     if (i == 1) _toggleFollow();
+    if (i == 2) iosOpenDownloads(context);
+  }
+
+  Future<void> _download() async {
+    if (!await ensureDownloadLogin(context) || !mounted) return;
+    if (DownloadStore.instance.unavailable) {
+      showIosToast(context, '暂时无法访问本地下载，请检查存储空间后重启应用');
+      return;
+    }
+    final choice = await showAppSheet<DownloadSelection>(
+      context,
+      (_) => IosDownloadPicker(comic: _comic, browser: _browser, progress: _store.entry(_pw)),
+    );
+    if (!mounted || choice == null || _detail?.isLock != false) return;
+    try {
+      final count = await runDownloadAction(context, () => DownloadStore.instance.enqueue(
+        comic: _comic, group: choice.group, chapters: choice.chapters, saver: choice.saver,
+      ));
+      if (!mounted || count == null) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          behavior: SnackBarBehavior.floating,
+          persist: false,
+          backgroundColor: IosColors.surface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: IosColors.line)),
+          content: Text(count == 0 ? '所选章节已在下载列表中' : '已加入 $count 话下载任务', style: TextStyle(color: IosColors.ink, fontWeight: FontWeight.w600)),
+          action: SnackBarAction(
+            label: '查看任务',
+            textColor: IosColors.dockAccent,
+            onPressed: () {
+              if (mounted) iosOpenDownloads(context, tasks: true);
+            },
+          ),
+        ));
+    } catch (_) {
+      if (mounted) showIosToast(context, '无法添加下载任务，请稍后重试');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final entry = _store.entry(_pw);
     final d = _detail;
-    final top = MediaQuery.paddingOf(context).top;
+    final padding = MediaQuery.paddingOf(context);
+    final top = padding.top;
+    final width = MediaQuery.sizeOf(context).width - padding.horizontal;
+    final contentWidth = min(width, _twoPane ? 1200.0 : WindowLayout.singleColumn);
+    final gutter = (width - contentWidth) / 2;
+    final summaryWidth = _twoPane ? (contentWidth * .38).clamp(340.0, 440.0) : 0.0;
+    final summary = Column(
+      key: _twoPane ? null : _summaryKey,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _header(d, entry),
+        if (d != null) FadeSlideIn(dy: 12, ms: 320, delayMs: 80, child: _meta(d)),
+      ],
+    );
     return Scaffold(
       body: Stack(children: [
         // 真实封面全出血柔焦氛围背景：向上延伸至状态栏与灵动岛后方，向下 5 段羽化融进底色。
@@ -180,12 +259,14 @@ class _IosDetailPageState extends State<IosDetailPage> {
           ),
         ),
         Positioned.fill(
+          left: padding.left + gutter + summaryWidth,
+          right: padding.right + gutter,
           child: CustomScrollView(
             controller: _scroll,
             physics: const BouncingScrollPhysics(),
             slivers: [
               SliverToBoxAdapter(child: SizedBox(height: top + 56)),
-              SliverToBoxAdapter(child: _header(d, entry)),
+              if (!_twoPane) SliverToBoxAdapter(child: summary),
               if (d == null)
                 SliverToBoxAdapter(
                   child: _error != null
@@ -193,15 +274,27 @@ class _IosDetailPageState extends State<IosDetailPage> {
                       : const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator.adaptive())),
                 )
               else ...[
-                SliverToBoxAdapter(child: FadeSlideIn(dy: 12, ms: 320, delayMs: 80, child: _meta(d))),
                 SliverToBoxAdapter(child: FadeSlideIn(dy: 12, ms: 340, delayMs: 120, child: _catalogHeader(d))),
                 _chapterList(entry, d.isLock),
                 SliverToBoxAdapter(child: _listStatus()),
               ],
-              const SliverToBoxAdapter(child: SizedBox(height: 120)),
+              SliverToBoxAdapter(child: SizedBox(height: _twoPane ? padding.bottom + 48 : 120)),
             ],
           ),
         ),
+        if (_twoPane)
+          Positioned(
+            left: padding.left + gutter,
+            width: summaryWidth,
+            top: 0,
+            bottom: 0,
+            child: SingleChildScrollView(
+              primary: false,
+              physics: const BouncingScrollPhysics(),
+              padding: EdgeInsets.only(top: top + 56, bottom: padding.bottom + 48),
+              child: summary,
+            ),
+          ),
         // 顶部渐进式模糊：不要套在 AnimatedOpacity 里（OpacityLayer 会打断 Impeller 的
         // BackdropFilter 采样），而是随滚动进度直接平滑增大带高与 sigma，且保持通透 tint。
         Positioned(
@@ -221,8 +314,8 @@ class _IosDetailPageState extends State<IosDetailPage> {
         ),
         Positioned(
           top: top + 4,
-          left: 16,
-          right: 16,
+          left: padding.left + 16,
+          right: padding.right + 16,
           child: Row(children: [
             GlassButton(icon: 'chevronLeft', label: '返回', onTap: () => Navigator.pop(context)),
             Expanded(
@@ -255,7 +348,7 @@ class _IosDetailPageState extends State<IosDetailPage> {
           right: 0,
           bottom: 0,
           child: EdgeBlur(
-            height: ScrollEdge.bottomHeight(context),
+            height: _twoPane ? padding.bottom + 28 : ScrollEdge.bottomHeight(context),
             sigma: ScrollEdge.bottomSigma,
             side: EdgeBlurSide.bottom,
             tint: IosColors.bg,
@@ -263,10 +356,15 @@ class _IosDetailPageState extends State<IosDetailPage> {
             reduce: GlassScope.reduced(context),
           ),
         ),
-        if (d != null)
-          ValueListenableBuilder<bool>(
-            valueListenable: _showBarTitle,
-            builder: (context, show, _) => show ? _resumeBar(entry, d.isLock) : const SizedBox.shrink(),
+        if (d != null && !_twoPane)
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: padding.bottom > 0 ? padding.bottom - 6 : 16,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _showBarTitle,
+              builder: (context, show, _) => show ? ContentLane(maxWidth: 560, child: _resumeBar(entry, d.isLock)) : const SizedBox.shrink(),
+            ),
           ),
       ]),
     );
@@ -333,7 +431,7 @@ class _IosDetailPageState extends State<IosDetailPage> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Opacity(
+                    Flexible(child: Opacity(
                       opacity: locked ? .45 : 1,
                       child: Pressable(
                         onTap: (d == null || locked) ? null : _resume,
@@ -363,7 +461,7 @@ class _IosDetailPageState extends State<IosDetailPage> {
                           ),
                         ),
                       ),
-                    ),
+                    )),
                     const SizedBox(width: 10),
                     Pressable(
                       haptic: true,
@@ -382,6 +480,14 @@ class _IosDetailPageState extends State<IosDetailPage> {
                           ),
                         ),
                       ),
+                    ),
+                    const SizedBox(width: 10),
+                    GlassButton(
+                      icon: 'download',
+                      label: '下载章节',
+                      size: 46,
+                      iconSize: 20,
+                      onTap: d == null || locked || d.chapterCount == 0 || _browser.loading ? null : _download,
                     ),
                   ],
                 ),
@@ -467,7 +573,7 @@ class _IosDetailPageState extends State<IosDetailPage> {
   Widget _catalogHeader(ComicDetail d) {
     final ranges = _browser.ranges;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 28, 20, 0),
+      padding: EdgeInsets.fromLTRB(20, _twoPane ? 6 : 28, 20, 0),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
           Text('目录', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: IosColors.ink)),
@@ -560,9 +666,10 @@ class _IosDetailPageState extends State<IosDetailPage> {
                 chapter: ch,
                 read: _store.isRead(_pw, ch.uuid),
                 current: current ? entry : null,
-                locked: locked,
+                locked: locked || ch.isLock,
+                downloadPathWord: _pw,
                 first: i == 0,
-                onTap: locked ? null : () => iosOpenReader(context, comic: _comic, group: _browser.group, chapterUuid: ch.uuid, initialPage: current ? entry!.page : 0),
+                onTap: locked || ch.isLock ? null : () => iosOpenReader(context, comic: _comic, group: _browser.group, chapterUuid: ch.uuid, initialPage: current ? entry!.page : 0),
               ),
             );
           },
@@ -594,41 +701,35 @@ class _IosDetailPageState extends State<IosDetailPage> {
     final sub = started
         ? (entry!.pageCount > 0 ? '上次读到 ${entry.page + 1} / ${entry.pageCount} 页' : '上次读到这一话')
         : (locked ? '源站标记为付费内容' : '从第一条开始');
-    final bottom = MediaQuery.paddingOf(context).bottom;
-    return Positioned(
-      left: 16,
-      right: 16,
-      bottom: bottom > 0 ? bottom - 6 : 16,
-      // 左边说明读到哪，右边是唯一的主操作按钮。
-      child: Glass(
-        radius: 32,
-        padding: const EdgeInsets.fromLTRB(20, 10, 10, 10),
-        child: Row(children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: IosColors.ink)),
-              const SizedBox(height: 2),
-              Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: IosColors.muted)),
-            ]),
-          ),
-          const SizedBox(width: 12),
-          Opacity(
-            opacity: locked ? .4 : 1,
-            child: Pressable(
-              onTap: locked ? null : _resume,
-              child: Container(
-                height: 48,
-                padding: const EdgeInsets.symmetric(horizontal: 26),
-                decoration: BoxDecoration(color: IosColors.accent, borderRadius: BorderRadius.circular(24)),
-                child: Center(
-                  widthFactor: 1,
-                  child: Text(started ? '继续阅读' : '开始阅读', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: IosColors.onAccent)),
-                ),
+    // 左边说明读到哪，右边是唯一的主操作按钮。
+    return Glass(
+      radius: 32,
+      padding: const EdgeInsets.fromLTRB(20, 10, 10, 10),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: IosColors.ink)),
+            const SizedBox(height: 2),
+            Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: IosColors.muted)),
+          ]),
+        ),
+        const SizedBox(width: 12),
+        Opacity(
+          opacity: locked ? .4 : 1,
+          child: Pressable(
+            onTap: locked ? null : _resume,
+            child: Container(
+              height: 48,
+              padding: const EdgeInsets.symmetric(horizontal: 26),
+              decoration: BoxDecoration(color: IosColors.accent, borderRadius: BorderRadius.circular(24)),
+              child: Center(
+                widthFactor: 1,
+                child: Text(started ? '继续阅读' : '开始阅读', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: IosColors.onAccent)),
               ),
             ),
           ),
-        ]),
-      ),
+        ),
+      ]),
     );
   }
 }
@@ -709,7 +810,7 @@ class _CoverBackdrop extends StatelessWidget {
 
 /// 一条章节：条目序号、话名、标签（重绘 / 特别篇 / 公告）、已读勾；在读那条高亮并显示页码。
 class IosChapterRow extends StatelessWidget {
-  const IosChapterRow({super.key, required this.chapter, required this.read, required this.onTap, this.current, this.locked = false, this.dark = false, this.first = false});
+  const IosChapterRow({super.key, required this.chapter, required this.read, required this.onTap, this.current, this.locked = false, this.dark = false, this.first = false, this.downloadPathWord});
 
   final Chapter chapter;
   final bool read;
@@ -718,6 +819,7 @@ class IosChapterRow extends StatelessWidget {
   final bool locked;
   final bool dark;
   final bool first;
+  final String? downloadPathWord;
 
   @override
   Widget build(BuildContext context) {
@@ -751,6 +853,7 @@ class IosChapterRow extends StatelessWidget {
               child: Text(tag, style: TextStyle(fontSize: 12, color: muted)),
             ),
           ],
+          if (!locked && downloadPathWord != null) IosDownloadBadge(pathWord: downloadPathWord!, chapterUuid: chapter.uuid, compact: isCurrent || tag.isNotEmpty),
           const SizedBox(width: 8),
           if (isCurrent)
             Container(

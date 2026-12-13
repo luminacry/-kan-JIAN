@@ -1,3 +1,5 @@
+import 'dart:math' show min;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -70,13 +72,16 @@ class NovelBody extends StatefulWidget {
 }
 
 class NovelBodyState extends State<NovelBody> {
+  static const _maxWidth = 700.0;
   PageController? _pager;
   final _scroll = ScrollController(keepScrollOffset: false);
   List<NovelPage> _pages = const [];
   Size _size = Size.zero;
+  double _headerHeight = 0;
   int _index = 0;
+  int? _anchor;
   late double _scrollProgress = widget.initialProgress;
-  double _lastScale = 1;
+  TextScaler _scaler = TextScaler.noScaling;
 
   int get page => _pages.isEmpty ? 1 : _index + 1;
   int get pages => _pages.isEmpty ? 1 : _pages.length;
@@ -89,11 +94,10 @@ class NovelBodyState extends State<NovelBody> {
     final reset = oldWidget.contentId != widget.contentId || oldWidget.paged != widget.paged;
     if (reset) {
       _pages = const [];
+      _anchor = null;
       _scrollProgress = widget.initialProgress;
     }
-    if (reset || oldWidget.style != widget.style || oldWidget.padding != widget.padding) {
-      _rebuild();
-    }
+    if (reset || oldWidget.style != widget.style) _size = Size.zero;
   }
 
   @override
@@ -114,35 +118,42 @@ class NovelBodyState extends State<NovelBody> {
   }
 
   /// 按当前尺寸与排版重新分页；旧页还在时按已读字数找回位置。
-  void _rebuild() {
+  void _rebuild(BuildContext context) {
     if (!widget.paged) {
       _pages = const [];
       _syncScroll();
       return;
     }
-    final width = _size.width - widget.padding.horizontal;
-    final height = _size.height - widget.padding.vertical;
-    if (width <= 0 || height <= 0) {
-      _pages = const [];
-      return;
+    if (_size.isEmpty) return;
+    if (_pages.isNotEmpty) {
+      _anchor ??= _pages.take(_index).fold<int>(0, (total, page) => total + page.contentLength);
     }
-    final old = _pages;
-    final oldIndex = _index;
-    _pages = ReaderMetric.layout.measure(() => paginateNovel(widget.blocks, style: widget.style, width: width, height: height));
+    final header = widget.header;
+    _headerHeight = header is NovelChapterHeader ? header.measureHeight(context, _size.width) : 0;
+    _pages = ReaderMetric.layout.measure(() => paginateNovel(
+      widget.blocks,
+      style: DefaultTextStyle.of(context).style.merge(widget.style),
+      width: _size.width,
+      height: _size.height,
+      headerHeight: _headerHeight,
+      textScaler: _scaler,
+    ));
     if (_pages.isEmpty) {
       _index = 0;
       return;
     }
-    if (old.isEmpty) {
-      final p = widget.initialProgress.clamp(0.0, 1.0);
-      _index = ((_pages.length - 1) * p).round();
+    if (_anchor == null) {
+      final progress = widget.initialProgress.clamp(0.0, 1.0);
+      _index = ((_pages.length - 1) * progress).round();
     } else {
-      final before = old.take(oldIndex).expand((p) => p.blocks).whereType<NovelTextBlock>().fold<int>(0, (n, b) => n + b.text.length);
-      final total = old.expand((p) => p.blocks).whereType<NovelTextBlock>().fold<int>(0, (n, b) => n + b.text.length);
-      final ratio = total == 0 ? 0.0 : before / total;
-      _index = ((_pages.length - 1) * ratio).round();
+      var remaining = _anchor!;
+      _index = 0;
+      while (remaining > 0 && _index < _pages.length - 1) {
+        remaining -= _pages[_index].contentLength;
+        if (remaining < 0) break;
+        _index++;
+      }
     }
-    _index = _index.clamp(0, _pages.length - 1);
     _syncPager();
   }
 
@@ -159,27 +170,25 @@ class NovelBodyState extends State<NovelBody> {
 
   @override
   Widget build(BuildContext context) {
-    final scale = MediaQuery.textScalerOf(context).scale(1);
-    if (scale != _lastScale) {
-      _lastScale = scale;
-      // 系统字体缩放会影响行高，延后一帧等布局尺寸稳定再重排。
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(_rebuild);
-      });
-    }
     return LayoutBuilder(
-      builder: (context, c) {
-        final size = Size(c.maxWidth, c.maxHeight);
-        if (size != _size) {
+      builder: (context, constraints) {
+        final available = constraints.deflate(widget.padding).biggest;
+        final size = Size(min(available.width, _maxWidth), available.height);
+        final scaler = MediaQuery.textScalerOf(context);
+        if (size != _size || scaler != _scaler) {
           _size = size;
-          _rebuild();
+          _scaler = scaler;
+          _rebuild(context);
         }
-        return widget.paged ? _paged() : _scrolled();
+        if (size.isEmpty) return const SizedBox.shrink();
+        final extra = (available.width - size.width) / 2;
+        final padding = widget.padding.copyWith(left: widget.padding.left + extra, right: widget.padding.right + extra);
+        return widget.paged ? _paged(padding) : _scrolled(padding);
       },
     );
   }
 
-  Widget _paged() {
+  Widget _paged(EdgeInsets padding) {
     if (_pages.isEmpty) {
       return const Center(child: CupertinoActivityIndicator());
     }
@@ -187,11 +196,13 @@ class NovelBodyState extends State<NovelBody> {
     return PageView.builder(
       controller: controller,
       itemCount: _pages.length,
-      onPageChanged: (i) {
-        setState(() => _index = i);
-        widget.onProgress?.call(page, pages, _pages.length <= 1 ? 1 : i / (_pages.length - 1));
+      onPageChanged: (index) {
+        if (_index == index) return;
+        _anchor = null;
+        _index = index;
+        widget.onProgress?.call(page, pages, _pages.length <= 1 ? 1 : index / (_pages.length - 1));
       },
-      itemBuilder: (context, i) => _pageView(_pages[i], i),
+      itemBuilder: (context, index) => _pageView(_pages[index], index, padding),
     );
   }
 
@@ -199,15 +210,15 @@ class NovelBodyState extends State<NovelBody> {
   ///
   /// 这个手势必须放在每一页内部，不能盖在 PageView 上面——盖上去的
   /// [GestureDetector] 会把横向拖动一并吞掉，左右滑动就翻不了页了。
-  void _handleTap(TapUpDetails d, BoxConstraints c) {
-    final x = d.globalPosition.dx;
-    final third = c.maxWidth / 3;
-    if (x < third) {
+  void _handleTap(TapUpDetails details, BoxConstraints constraints) {
+    final offset = details.localPosition.dx;
+    final third = constraints.maxWidth / 3;
+    if (offset < third) {
       if (widget.onTapLeft?.call() ?? false) return;
       if (_index > 0) _pager?.previousPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic);
       return;
     }
-    if (x > third * 2) {
+    if (offset > third * 2) {
       if (widget.onTapRight?.call() ?? false) return;
       if (_index < _pages.length - 1) _pager?.nextPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic);
       return;
@@ -215,25 +226,27 @@ class NovelBodyState extends State<NovelBody> {
     widget.onTapCenter?.call();
   }
 
-  Widget _pageView(NovelPage page, int index) => LayoutBuilder(
-        builder: (context, c) => GestureDetector(
+  Widget _pageView(NovelPage page, int index, EdgeInsets padding) => LayoutBuilder(
+        builder: (context, constraints) => GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapUp: (d) => _handleTap(d, c),
+          onTapUp: (details) => _handleTap(details, constraints),
           child: Padding(
-            padding: widget.padding,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (index == 0 && widget.header != null) widget.header!,
-                // 分页已经算好高度，用裁剪兜住测量误差，避免最后一行被看到一半。
-                Expanded(child: ClipRect(child: SingleChildScrollView(physics: const NeverScrollableScrollPhysics(), child: _column(page.blocks)))),
-              ],
+            padding: padding,
+            child: SingleChildScrollView(
+              physics: page.isEmpty ? null : const NeverScrollableScrollPhysics(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (index == 0 && widget.header != null) widget.header!,
+                  _column(page.blocks, imageLimit: _size.height - (index == 0 ? _headerHeight : 0)),
+                ],
+              ),
             ),
           ),
         ),
       );
 
-  Widget _scrolled() => NotificationListener<ScrollEndNotification>(
+  Widget _scrolled(EdgeInsets padding) => NotificationListener<ScrollEndNotification>(
         onNotification: (notification) {
           final metrics = notification.metrics;
           if (notification.depth != 0 || metrics.maxScrollExtent <= 0) return false;
@@ -246,17 +259,17 @@ class NovelBodyState extends State<NovelBody> {
         child: ListView(
           controller: _scroll,
           physics: const BouncingScrollPhysics(),
-          padding: widget.padding,
+          padding: padding,
           children: [
             if (widget.header != null) widget.header!,
-            _column([for (final b in widget.blocks) b]),
+            _column(widget.blocks),
           ],
         ),
       );
 
-  Widget _column(List<Object> blocks) {
+  Widget _column(List<Object> blocks, {double imageLimit = double.infinity}) {
     final gap = (widget.style.fontSize ?? 18) * .9;
-    final width = _size.width - widget.padding.horizontal;
+    final width = _size.width;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -275,9 +288,9 @@ class NovelBodyState extends State<NovelBody> {
             )
           else if (b is NovelImageBlock)
             Padding(
-              padding: const EdgeInsets.only(bottom: 18),
+              padding: const EdgeInsets.only(bottom: kNovelImageGap),
               child: SizedBox(
-                height: width * kNovelImageRatio,
+                height: novelImageHeight(width, imageLimit),
                 child: widget.imageBuilder?.call(b.url, width) ?? const Center(child: Icon(Icons.broken_image_outlined, size: 28)),
               ),
             )
@@ -312,15 +325,34 @@ class NovelChapterHeader extends StatelessWidget {
   final Color ink;
   final Color muted;
 
+  static const _spacing = 6.0;
+  static const _bottom = 20.0;
+  TextStyle get _labelStyle => TextStyle(fontSize: 13, color: muted);
+  TextStyle get _titleStyle => TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: ink);
+
+  double measureHeight(BuildContext context, double width) {
+    final base = DefaultTextStyle.of(context).style;
+    final painter = TextPainter(textDirection: Directionality.of(context), textScaler: MediaQuery.textScalerOf(context));
+    double heightOf(String text, TextStyle style) {
+      painter.text = TextSpan(text: text, style: base.merge(style));
+      painter.layout(maxWidth: width);
+      return painter.height;
+    }
+
+    final height = heightOf(label, _labelStyle) + _spacing + heightOf(title, _titleStyle) + _bottom;
+    painter.dispose();
+    return height;
+  }
+
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(bottom: 20),
+        padding: const EdgeInsets.only(bottom: _bottom),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label, style: TextStyle(fontSize: 13, color: muted)),
-            const SizedBox(height: 6),
-            Text(title, style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: ink)),
+            Text(label, style: _labelStyle),
+            const SizedBox(height: _spacing),
+            Text(title, style: _titleStyle),
           ],
         ),
       );

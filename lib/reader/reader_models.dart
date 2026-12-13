@@ -22,17 +22,22 @@ class ReaderChapter {
   /// 源站标记为付费 / 会员内容：不请求图片，直接给锁定页。
   bool locked = false;
 
-  /// 进入这一话时要求停在第几页（0 基）。跨话接续时由上一话的位置推出来。
-  int requestedPage = 0;
-
   String get uuid => chapter.uuid;
   String get name => chapter.name;
   bool get isLoaded => state == ChapterState.loaded;
 
   /// 载入完成后把内容补进这个对象（而不是新建一个），页对象里的 chapter 引用才不需要重接。
-  void fill(Chapter loaded, List<String> images) {
+  void fill(Chapter loaded, List<String> images, {bool local = false, bool locked = false}) {
     chapter = loaded;
-    pages = [for (var i = 0; i < images.length; i++) ReaderPage(chapter: this, index: i, url: images[i])];
+    this.locked = locked;
+    pages = [
+      if (!locked)
+        for (var index = 0; index < images.length; index++)
+          if (local)
+            ReaderPage.file(chapter: this, index: index, path: images[index])
+          else
+            ReaderPage(chapter: this, index: index, url: images[index]),
+    ];
     state = ChapterState.loaded;
     error = null;
   }
@@ -40,11 +45,13 @@ class ReaderChapter {
 
 /// 阅读器里的一页。[index] 是话内下标，[number] 是从 1 开始的页码。
 class ReaderPage {
-  const ReaderPage({required this.chapter, required this.index, required this.url});
+  const ReaderPage({required this.chapter, required this.index, required this.url}) : filePath = null;
+  const ReaderPage.file({required this.chapter, required this.index, required String path}) : filePath = path, url = '';
 
   final ReaderChapter chapter;
   final int index;
   final String url;
+  final String? filePath;
 
   int get number => index + 1;
 }
@@ -88,10 +95,10 @@ class ViewerChapters {
     final list = <Object>[];
     final p = prev;
     if (p?.pages != null) list.addAll(p!.pages!);
-    if (p != null && !p.isLoaded) list.add(PrevTransition(from: curr, to: p));
+    if (p != null && (!p.isLoaded || p.locked)) list.add(PrevTransition(from: curr, to: p));
     if (curr.pages != null) list.addAll(curr.pages!);
     // 即使没有下一话也放一张：它是「已经是最新一话」的收尾卡。
-    if (next == null || !next!.isLoaded) list.add(NextTransition(from: curr, to: next));
+    if (next == null || !next!.isLoaded || next!.locked) list.add(NextTransition(from: curr, to: next));
     if (next?.pages != null) list.addAll(next!.pages!);
     return list;
   }

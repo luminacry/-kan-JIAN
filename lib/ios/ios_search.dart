@@ -8,7 +8,7 @@ import '../core/wenku.dart';
 import '../core/wenku_models.dart';
 import '../ui/format.dart' show formatPopular;
 import '../ui/icons.dart';
-import '../ui/widgets.dart' show CoverImage, Pager, coverHeightFor, coverHeroTag, onScrollEnd;
+import '../ui/widgets.dart' show ContentLane, CoverImage, Pager, coverHeightFor, coverHeroTag, onScrollEnd;
 import 'ios_app.dart';
 import 'ios_discover.dart' show IosNetworkError;
 import 'ios_theme.dart';
@@ -102,7 +102,7 @@ class _IosSearchPageState extends State<IosSearchPage> {
         backgroundColor: IosColors.bg,
         body: SafeArea(
           bottom: false,
-          child: Column(children: [
+          child: ContentLane(child: Column(children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 8, 4),
               child: Row(children: [
@@ -128,6 +128,8 @@ class _IosSearchPageState extends State<IosSearchPage> {
                         borderRadius: BorderRadius.circular(24),
                         padding: const EdgeInsets.fromLTRB(6, 12, 12, 12),
                         prefixInsets: const EdgeInsetsDirectional.only(start: 14),
+                        prefixIcon: const AppIcon('search', size: 20, stroke: 1.8),
+                        suffixIcon: const Icon(Icons.cancel_rounded),
                         onSubmitted: _submit,
                         onSuffixTap: () {
                           _input.clear();
@@ -151,7 +153,7 @@ class _IosSearchPageState extends State<IosSearchPage> {
                 },
               ),
             Expanded(child: _query.isEmpty ? _history() : (_scope == 3 ? _novelResults() : _results())),
-          ]),
+          ])),
         ),
       );
 

@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:pastemangax/core/account.dart';
@@ -13,9 +14,12 @@ import 'package:pastemangax/ios/ios_account.dart';
 import 'package:pastemangax/ios/ios_app.dart';
 import 'package:pastemangax/ios/ios_mine.dart';
 import 'package:pastemangax/ios/ios_novel.dart';
+import 'package:pastemangax/ios/ios_settings.dart';
 import 'package:pastemangax/ios/ios_shelf.dart';
 import 'package:pastemangax/ios/ios_theme.dart';
 import 'package:pastemangax/ui/novel_body.dart';
+import 'package:pastemangax/ui/tab_dock.dart';
+import 'package:pastemangax/ui/widgets.dart' show CoverImage;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 两端用同一套界面，每个用例在 iOS 和 Android 上各跑一遍。
@@ -104,6 +108,53 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  uiTest('书架：同一窗口按父容器宽度重排封面，保留筛选和 3:4 比例', (tester) async {
+    final store = LibraryStore.instance;
+    for (var index = 0; index < 9; index++) {
+      store.put(manga('$index'));
+    }
+    store.put(manga('完结', status: '已完結'));
+    final paneWidth = ValueNotifier<double>(390);
+    addTearDown(paneWidth.dispose);
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 1200);
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      builder: (context, child) => GlassScope(reduce: GlassScope.reduce, child: child!),
+      home: Scaffold(
+        body: Center(
+          child: ValueListenableBuilder<double>(
+            valueListenable: paneWidth,
+            builder: (context, width, child) => SizedBox(width: width, child: child),
+            child: const IosShelfPage(),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('筛选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('连载中'));
+    await tester.pumpAndSettle();
+    final covers = find.byType(CoverImage);
+    for (final (width, columns) in const [(390, 3), (480, 3), (599, 3), (600, 4), (800, 5), (840, 5), (1280, 8), (480, 3)]) {
+      paneWidth.value = width.toDouble();
+      await tester.pumpAndSettle();
+      expect(find.text('连载中'), findsOneWidget);
+      expect(find.text('作品完结'), findsNothing);
+      expect(covers, findsNWidgets(9));
+      final rects = [for (var index = 0; index < 9; index++) tester.getRect(covers.at(index))];
+      final firstRow = rects.where((rect) => rect.top == rects.first.top);
+      expect(firstRow, hasLength(columns), reason: '书架宽度 $width dp');
+      expect(firstRow.first.left, closeTo((1280 - width) / 2 + 20, .01));
+      expect(firstRow.last.right, closeTo((1280 + width) / 2 - 20, .01));
+      for (final rect in rects) {
+        expect(rect.height, closeTo(rect.width * 4 / 3, .5), reason: '书架宽度 $width dp');
+      }
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   uiTest('标签栏：三个标签 + 搜索', (tester) async {
     tester.view.physicalSize = const Size(1179, 2556);
     tester.view.devicePixelRatio = 3;
@@ -115,6 +166,102 @@ void main() {
     await tester.tap(find.text('我的').last);
     await tester.pump(const Duration(milliseconds: 400));
     expect(IosShell.tab.value, 2);
+    await tester.tap(find.byKey(IosShell.searchBallKey));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    final field = find.byType(CupertinoSearchTextField);
+    await tester.enterText(field, '测试');
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.cancel_rounded));
+    await tester.pump();
+    expect(tester.widget<CupertinoSearchTextField>(field).controller!.text, isEmpty);
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(field, findsNothing);
+    expect(IosShell.tab.value, 2);
+  });
+
+  uiTest('屏幕方向：Android 大屏展开时跟随系统，分屏不锁定，折叠后恢复竖屏', (tester) async {
+    final display = tester.view.display;
+    addTearDown(tester.view.reset);
+    addTearDown(display.resetSize);
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(960, 1600);
+    display.size = const Size(1198, 2000);
+    await tester.pumpWidget(const IosApp());
+    await tester.pumpAndSettle();
+
+    final orientations = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setPreferredOrientations') orientations.add(call.arguments);
+      return null;
+    });
+    final android = defaultTargetPlatform == TargetPlatform.android;
+    display.size = const Size(1200, 2000);
+    await tester.pump();
+    expect(orientations, android ? [<String>[]] : isEmpty);
+    display.size = const Size(2000, 1200);
+    tester.view.physicalSize = const Size(800, 1200);
+    await tester.pump();
+    expect(orientations, android ? [<String>[]] : isEmpty);
+    display.size = const Size(2000, 1198);
+    await tester.pump();
+    expect(orientations, android ? [<String>[], ['DeviceOrientation.portraitUp']] : isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  uiTest('标签栏：横竖屏和分屏下居中限宽，保留页面、搜索输入和返回行为', (tester) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.padding = const FakeViewPadding(left: 24, right: 8, bottom: 20);
+    await tester.pumpWidget(const IosApp());
+    await tester.pump(const Duration(milliseconds: 100));
+    final dock = find.byType(ReaderTabDock);
+    final mine = find.descendant(of: dock, matching: find.text('我的'));
+    await tester.tap(mine);
+    await tester.pumpAndSettle();
+    final mineState = tester.state(find.byType(IosMinePage));
+    final mineList = find.descendant(of: find.byType(IosMinePage), matching: find.byType(ListView));
+
+    void checkMine(Rect bounds, double contentWidth) {
+      expect(tester.getRect(dock), bounds);
+      expect(tester.getSize(mineList).width, contentWidth);
+      expect(tester.getCenter(mineList).dx, bounds.center.dx);
+      expect(tester.state(find.byType(IosMinePage)), same(mineState));
+      expect(IosShell.tab.value, 2);
+      expect(IosShell.pagePos.value, closeTo(2, .001));
+      expect(tester.getCenter(find.byKey(const ValueKey('tab-dock-lens'))).dx, closeTo(tester.getCenter(mine).dx, .01));
+      expect(tester.takeException(), isNull);
+    }
+
+    checkMine(const Rect.fromLTWH(408, 708, 480, 64), 760);
+    tester.view.physicalSize = const Size(800, 1280);
+    await tester.pumpAndSettle();
+    checkMine(const Rect.fromLTWH(168, 1188, 480, 64), 760);
+    await tester.tap(find.byKey(IosShell.searchBallKey));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    final field = find.byType(CupertinoSearchTextField);
+    final searchContent = find.ancestor(of: field, matching: find.byType(Column)).first;
+    expect(tester.getSize(searchContent).width, 760);
+    expect(tester.getCenter(searchContent).dx, 408);
+    await tester.enterText(field, '分屏测试');
+    tester.view.physicalSize = const Size(480, 800);
+    await tester.pump();
+    expect(tester.getSize(searchContent).width, 448);
+    expect(tester.getCenter(searchContent).dx, 248);
+    expect(tester.widget<CupertinoSearchTextField>(field).controller!.text, '分屏测试');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    checkMine(const Rect.fromLTWH(24, 708, 448, 64), 448);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(IosShell.tab.value, 0);
+    expect(IosShell.pagePos.value, closeTo(0, .001));
+    expect(tester.takeException(), isNull);
   });
 
   uiTest('返回键：在发现 / 我的上先回到书架', (tester) async {
@@ -233,10 +380,23 @@ void main() {
     expect(find.text('纸白 · 19 磅'), findsOneWidget);
     await tester.tap(find.text('阅读方式'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('条漫').last);
+    await tester.tap(find.text('条漫 · 无缝').last);
     await tester.pumpAndSettle();
     expect(ReaderPrefs.instance.mangaScroll, isTrue);
     expect(ReaderPrefs.instance.mangaMode, 4);
+  });
+
+  uiTest('阅读器设置：条漫留白和 Kindle 分区可以从我的页面打开', (tester) async {
+    ReaderPrefs.instance.mangaMode = 5;
+    ReaderPrefs.instance.mangaArea = 5;
+    await pump(tester, const IosReadingSettingsPage());
+    expect(find.text('条漫 · 留白'), findsOneWidget);
+    expect(find.text('Kindle'), findsOneWidget);
+    await tester.tap(find.text('手势分区'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('边缘').last);
+    await tester.pumpAndSettle();
+    expect(ReaderPrefs.instance.mangaArea, 4);
   });
 
   uiTest('我的：仅诊断构建允许查看无书名的性能摘要', (tester) async {
